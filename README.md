@@ -57,7 +57,7 @@ Tray menu → **Make desktop shortcut: Path of Titans + Overlay**. That shortcut
 | Item | What it does |
 |---|---|
 | Show overlay (F8) | Show/hide markers. F8 works in game too (change `toggle_hotkey` in config.json) |
-| Refresh quests now (F9) | Rebuilds the quest list from what's on screen right now: 3 captures a moment apart, each read 3 ways; a quest counts if it's in at least 2 of the 3 captures. Brings back a quest that went missing and removes ones you've finished. "quests refreshed: N found" shows under the minimap. Change with `refresh_hotkey` |
+| Refresh quests and map now (F9) | If the minimap doesn't match the current map (you changed server), looks for it on the other maps for 15 s. Also rebuilds the quest list from what's on screen right now: 3 captures a moment apart, each read 3 ways; a quest counts if it's in at least 2 of the 3 captures. Brings back a quest that went missing and removes ones you've finished. "quests refreshed: N found" shows under the minimap. Change with `refresh_hotkey` |
 | Open quest log | `data\quest_log.txt`: when quests were added or dropped, with what was read just before. Useful to see why one went missing |
 | Markers on the in-game map too | Put quest markers on the big map when it's open |
 | Nesting mode: show nest materials | Off by default. On: every spawn of the game's seven nest building materials (bones, branches, kelp, mud, reeds, rocks, roots), each in its item colour with its own shape (bones ▲, branches ■, rocks ◆, mud ●, roots/reeds/kelp leaf), on the minimap and the big map, with a legend line each. The "Hoard: Nesting Materials" event, and the "Finish Nest Construction" quest while it's in your quest list, show the same items without the toggle |
@@ -102,7 +102,7 @@ All settings are listed with comments in [potoverlay/config.py](potoverlay/confi
 - `quest_miss_tolerance`: how many OCR reads a quest may be missing before its markers disappear.
 - `smoothing`: lower = steadier markers, higher = snappier.
 - `marker_radius`, `show_labels`, `show_offscreen_arrows`, `show_legend`: marker look.
-- `auto_detect_map`, `map_search_after_s`: automatic map switching.
+- `auto_detect_map`, `map_search_after_s`: automatic map switching. The other maps are only searched at start (until the minimap is found) and after F9, so menus and loading screens don't load them.
 - `cpu_threads`: CPU threads for matching (default 2, so the game keeps its CPU).
 - `map_screen_mode`, `map_screen_fps`, `map_screen_min_inliers`: in-game map markers. Raise `map_screen_min_inliers` if something other than the map ever triggers them.
 - `only_when_game_focused`: markers hide when you alt-tab. With `stay_when_game_visible` (on by default; tray: *Stay on when I click another window*) they stay while the game is still the window you see where the minimap and quest list are, e.g. after clicking a window on another screen and going back to the game with a controller.

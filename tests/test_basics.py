@@ -312,11 +312,36 @@ def test_map_detection() -> None:
     check("switched from Gondwa to Riparia", switched_to == "riparia", f"{switched_to} after {steps} frames")
     check("switch took under 2 s", steps <= 20, f"{steps} frames at 10 fps")
 
+    check("found: the other maps are unloaded", sorted(t._locators) == ["riparia"], str(sorted(t._locators)))
+
     blank = np.full_like(crop, 35)
     noise = np.random.default_rng(3).integers(0, 255, crop.shape, dtype=np.uint8)
     t2 = MultiMapTracker(["gondwa", "panjura", "riparia"], "riparia", make, search_after_s=0.0)
     bad = [n for i in range(30) for n, _, _, sw in [t2.step(blank if i % 2 else noise, mask, 2.0, i * 0.1)] if sw]
     check("menus / loading screens never switch the map", not bad, str(bad))
+
+    # Once found, a menu (no match) doesn't load the other maps; F9 searches again for a while.
+    print("map search only at start and on F9")
+    t3 = MultiMapTracker(["gondwa", "panjura", "riparia"], "riparia", make, search_after_s=0.5)
+    t3.step(crop, mask, 2.0, 0.0)
+    check("found at once: nothing else loaded", t3.locked and sorted(t3._locators) == ["riparia"])
+    for i in range(1, 40):  # 4 s in a menu
+        t3.step(blank, mask, 2.0, i * 0.1)
+    check("menu after that: other maps not loaded", sorted(t3._locators) == ["riparia"], str(sorted(t3._locators)))
+    t3.request_search(4.0, seconds=2.0)
+    tried = set()
+    for i in range(40, 70):
+        t3.step(blank, mask, 2.0, i * 0.1)
+        if t3.searching:
+            tried.add(t3.searching)
+    check("F9: the other maps are tried", tried == {"gondwa", "panjura"}, str(sorted(tried)))
+    check("F9 search over: unloaded again", sorted(t3._locators) == ["riparia"] and not t3.searching,
+          str(sorted(t3._locators)))
+    t4 = MultiMapTracker(["gondwa", "panjura", "riparia"], "gondwa", make, search_after_s=0.5)
+    t4.locked = True  # e.g. played on Gondwa, then changed server to Riparia
+    t4.request_search(0.0)
+    sw = [n for i in range(40) for n, _, _, s in [t4.step(crop, mask, 2.0, i * 0.1)] if s]
+    check("F9 after a server change finds the new map", sw == ["riparia"], str(sw))
 
 
 def test_overlay_hidden_from_capture() -> None:

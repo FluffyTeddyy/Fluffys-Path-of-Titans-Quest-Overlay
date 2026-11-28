@@ -101,10 +101,18 @@ class TrackerWorker(QThread):
         self.position: dict | None = None  # latest player position (unsmoothed), for extras
         self.show_all = bool(cfg["show_all_quests"])
         self.locators: dict | None = None  # maps loaded by the previous tracker (App hands them over)
+        self.maps_locked = False  # the previous tracker had found the map (no automatic search)
+        self.maps: MultiMapTracker | None = None
         self._stop = False
         self._lock = threading.Lock()
         self._map_name = cfg["active_map"]
         self._map_dirty = True
+        self._map_search = False  # F9: look on the other maps too
+
+    def request_map_search(self) -> None:
+        """F9: look for the minimap on the other maps for a while (if it doesn't match this one)."""
+        with self._lock:
+            self._map_search = True
 
     def stop(self) -> None:
         self._stop = True
@@ -249,8 +257,9 @@ class TrackerWorker(QThread):
         maps = MultiMapTracker(
             C.list_maps(), self._map_name, self._make_locator,
             auto=bool(cfg["auto_detect_map"]), search_after_s=float(cfg["map_search_after_s"]),
-            locators=self.locators,
+            locators=self.locators, locked=self.maps_locked,
         )
+        self.maps = maps
         smooth: np.ndarray | None = None
         last_ok = 0.0
         db = self.db
@@ -288,6 +297,9 @@ class TrackerWorker(QThread):
                     db, index, smooth = self.db, self.db.by_key(), None
                     self._load_layers(self._map_name)
                     self._map_dirty = False
+                if getattr(self, "_map_search", False):
+                    maps.request_search(time.perf_counter())
+                    self._map_search = False
 
             if not game_shown(cfg, mon, mm):
                 self.state_ready.emit(OverlayState(False))
@@ -440,7 +452,13 @@ class TrackerWorker(QThread):
                 zones = self._zones(lambda pts: locator.full_to_minimap(f, pts), 0, 0, w, h)
                 self.state_ready.emit(OverlayState(True, True, markers, status, self._legend(colors), zones=zones))
             else:
-                status = f"searching... (trying {maps.searching})" if maps.searching else "searching map..."
+                if maps.searching:
+                    status = f"searching... (trying {maps.searching})"
+                elif maps.auto and maps.locked:
+                    key = cfg.get("refresh_hotkey") or "tray: Refresh"
+                    status = f"minimap not found ({key}: check other maps)"
+                else:
+                    status = "searching map..."
                 self.state_ready.emit(OverlayState(True, False, [], status))
 
             # Has the in-game map been opened? It's a window, and half the minimap still shows beside
@@ -837,6 +855,7 @@ class App:
         if getattr(self, "_locators_key", None) != key:
             self._locators, self._locators_key = {}, key
         self.tracker.locators = self._locators
+        self.tracker.maps_locked = getattr(self, "_maps_locked", False)
         self.tracker.state_ready.connect(self.overlay.set_state)
         self.tracker.view_ready.connect(self.map_overlay.set_state)
         self.tracker.map_screen.connect(self.on_map_screen)
@@ -858,6 +877,8 @@ class App:
                 wkr.stop()
                 if not wkr.wait(5000) and wkr is self.tracker:
                     self._locators = {}  # still running: don't share its maps with the next one
+                elif wkr is self.tracker and wkr.maps is not None:
+                    self._maps_locked = wkr.maps.locked  # map found: the next tracker doesn't search
         self.tracker = self.quests = None
 
     def restart(self) -> None:
@@ -876,12 +897,15 @@ class App:
             self.start_workers()
 
     def refresh_quests(self) -> None:
-        """F9 / tray: re-read the quest list now."""
+        """F9 / tray: re-read the quest list now, and if the minimap doesn't match the current map,
+        look for it on the other maps (after a server change: the search stops once a map is found)."""
         if self.waiting_for_game:
             self.overlay.flash("waiting for Path of Titans to start")
             return
+        if self.tracker is not None:
+            self.tracker.request_map_search()
         if self.quests is None:
-            self.overlay.flash("quest reading is off (Show all quests?)")
+            self.overlay.flash("checking the map (quest reading is off)")
             return
         self.overlay.flash("refreshing quests...")
         self.quests.request_refresh()
@@ -1135,7 +1159,7 @@ class App:
         speed_menu.addAction("Set your own in config.json...", self.edit_config)
 
         menu.addSeparator()
-        menu.addAction(f"Refresh quests now ({self.cfg.get('refresh_hotkey') or 'no hotkey'})",
+        menu.addAction(f"Refresh quests and map now ({self.cfg.get('refresh_hotkey') or 'no hotkey'})",
                        self.refresh_quests)
         if self.extras:
             self.extras.add_menu(menu)

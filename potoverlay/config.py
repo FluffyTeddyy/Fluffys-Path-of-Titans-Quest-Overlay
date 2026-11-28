@@ -43,7 +43,8 @@ DEFAULTS: dict = {
     # The full map is downscaled to this size (longest side) for matching. 2048 is about 1:1 with
     # the minimap at 1920x1200; larger is slower and uses more memory without being more accurate.
     "map_work_max_dim": 2048,
-    # When the minimap stops matching the selected map, try the other maps and switch automatically.
+    # At start (until the minimap matches a map) and after F9, try the other maps when the minimap
+    # doesn't match the selected one, and switch automatically.
     "auto_detect_map": True,
     # Seconds without a match before other maps are tried.
     "map_search_after_s": 1.5,
