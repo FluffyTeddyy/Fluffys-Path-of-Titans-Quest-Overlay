@@ -1,7 +1,7 @@
 {
  "map": "gondwa",
  "attribution": "Data from Potservers (https://potservers.net). Unofficial; Path of Titans belongs to Alderon Games.",
- "data_updated_at": "2026-11-19T08:16:57Z",
+ "data_updated_at": "2026-11-24T17:11:18Z",
  "quests": [
   {
    "name": "An Enemy?",
@@ -77213,7 +77213,7 @@
   },
   {
    "name": "Clear Branches",
-   "id": "blueprints_quests_island_group_any_hotsprings_bp_quest_hotsprings_gather_branches_group",
+   "id": "blueprints_quests_island_group_any_hot_springs_bp_quest_hotsprings_gather_branches_group",
    "poi": "Hotsprings",
    "type": "gathering",
    "objectives": [
@@ -77344,7 +77344,7 @@
   },
   {
    "name": "Clear Branches",
-   "id": "blueprints_quests_island_local_world_hotsprings_bp_quest_hotsprings_gather_branches",
+   "id": "blueprints_quests_island_local_world_hot_springs_bp_quest_hotsprings_gather_branches",
    "poi": "Hotsprings",
    "type": "gathering",
    "objectives": [
@@ -77495,7 +77495,7 @@
   },
   {
    "name": "Mineral Excavation",
-   "id": "blueprints_quests_island_group_any_hotsprings_bp_quest_hotsprings_gather_minerals_group",
+   "id": "blueprints_quests_island_group_any_hot_springs_bp_quest_hotsprings_gather_minerals_group",
    "poi": "Hotsprings",
    "type": "gathering",
    "objectives": [
@@ -77570,7 +77570,7 @@
   },
   {
    "name": "Mineral Excavation",
-   "id": "blueprints_quests_island_local_world_hotsprings_bp_quest_hotsprings_gather_minerals",
+   "id": "blueprints_quests_island_local_world_hot_springs_bp_quest_hotsprings_gather_minerals",
    "poi": "Hotsprings",
    "type": "gathering",
    "objectives": [
@@ -77645,7 +77645,7 @@
   },
   {
    "name": "Picking Flowers",
-   "id": "blueprints_quests_island_group_any_hotsprings_bp_quest_hotsprings_gather_flowers_group",
+   "id": "blueprints_quests_island_group_any_hot_springs_bp_quest_hotsprings_gather_flowers_group",
    "poi": "Hotsprings",
    "type": "gathering",
    "objectives": [
@@ -77703,7 +77703,7 @@
   },
   {
    "name": "Picking Flowers",
-   "id": "blueprints_quests_island_local_world_hotsprings_bp_quest_hotsprings_gather_flowers",
+   "id": "blueprints_quests_island_local_world_hot_springs_bp_quest_hotsprings_gather_flowers",
    "poi": "Hotsprings",
    "type": "gathering",
    "objectives": [
@@ -77761,7 +77761,7 @@
   },
   {
    "name": "Sharp Obstructions",
-   "id": "blueprints_quests_island_group_any_hotsprings_bp_quest_hotsprings_gather_cactus_group",
+   "id": "blueprints_quests_island_group_any_hot_springs_bp_quest_hotsprings_gather_cactus_group",
    "poi": "Hotsprings",
    "type": "gathering",
    "objectives": [
@@ -77885,7 +77885,7 @@
   },
   {
    "name": "Sharp Obstructions",
-   "id": "blueprints_quests_island_local_world_hotsprings_bp_quest_hotsprings_gather_cactus",
+   "id": "blueprints_quests_island_local_world_hot_springs_bp_quest_hotsprings_gather_cactus",
    "poi": "Hotsprings",
    "type": "gathering",
    "objectives": [

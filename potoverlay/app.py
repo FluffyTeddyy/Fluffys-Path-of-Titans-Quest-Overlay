@@ -27,7 +27,7 @@ from . import config as C  # noqa: E402
 from . import fishbuffs, freshwater, gamelaunch  # noqa: E402
 from . import underwater  # noqa: E402
 from .capture import ScreenGrabber  # noqa: E402
-from .locator import Fix, MapLocator, build_minimap_mask  # noqa: E402
+from .locator import Fix, MapLocator, StillMinimap, build_minimap_mask  # noqa: E402
 from .mapdetect import MultiMapTracker  # noqa: E402
 from .mapview import MapScreenDetector, MapWindowProbe, layout_view_layer, layout_view_markers  # noqa: E402
 from .layers import (FOOD_GROUPS, HOARD_LISTS, available_kinds, hoard_layer, hoard_type,  # noqa: E402
@@ -53,6 +53,21 @@ def load_db(map_name: str) -> QuestDB:
     except Exception as e:
         log.error("Could not read quest file for %s: %s", map_name, e)
         return QuestDB(map_name)
+
+
+STILL_REUSE_S = 0.5  # standing still: reuse a minimap match for at most this long
+MAP_PATCH = 200  # px: the patch of the in-game map that tells whether it was panned or zoomed
+MAP_STILL_PERIOD_S = 1 / 30  # in-game map open and still: how often to check it's still open
+
+
+def _center_patch(viewport, mon: dict) -> dict:
+    """A MAP_PATCH square in the middle of the map window, inside the screen."""
+    x0, y0, x1, y1 = viewport
+    cx = (max(0.0, x0) + min(float(mon["width"]), x1)) / 2
+    cy = (max(0.0, y0) + min(float(mon["height"]), y1)) / 2
+    x = int(min(max(0, cx - MAP_PATCH / 2), mon["width"] - MAP_PATCH))
+    y = int(min(max(0, cy - MAP_PATCH / 2), mon["height"] - MAP_PATCH))
+    return {"x": x, "y": y, "w": MAP_PATCH, "h": MAP_PATCH}
 
 
 def _sleep_until(t_end: float, stop_flag) -> None:
@@ -85,6 +100,7 @@ class TrackerWorker(QThread):
         self._layers_map = ""
         self.position: dict | None = None  # latest player position (unsmoothed), for extras
         self.show_all = bool(cfg["show_all_quests"])
+        self.locators: dict | None = None  # maps loaded by the previous tracker (App hands them over)
         self._stop = False
         self._lock = threading.Lock()
         self._map_name = cfg["active_map"]
@@ -109,6 +125,18 @@ class TrackerWorker(QThread):
     def _leave_map_screen(self) -> None:
         self.view_ready.emit(OverlayState(False))
         self.map_screen.emit(False)
+
+    def _mlog(self, text: str) -> None:
+        """"map_timing_log": true in config.json: what the in-game map detection does, frame by frame,
+        with clock times (data/map_timing.log), to see how fast markers follow opening/closing."""
+        if not self.cfg.get("map_timing_log"):
+            return
+        import datetime
+        try:
+            with open(C.DATA_DIR / "map_timing.log", "a", encoding="utf-8") as f:
+                f.write(f"{datetime.datetime.now():%H:%M:%S.%f}"[:-3] + "  " + text + "\n")
+        except OSError:
+            pass
 
     def _load_layers(self, map_name: str) -> None:
         self._layers = load_layers(map_name, list(self.cfg.get("layers") or []))
@@ -221,6 +249,7 @@ class TrackerWorker(QThread):
         maps = MultiMapTracker(
             C.list_maps(), self._map_name, self._make_locator,
             auto=bool(cfg["auto_detect_map"]), search_after_s=float(cfg["map_search_after_s"]),
+            locators=self.locators,
         )
         smooth: np.ndarray | None = None
         last_ok = 0.0
@@ -243,11 +272,19 @@ class TrackerWorker(QThread):
         last_player = None  # full-map position from the minimap, for picking quest versions
         inlier_hist: deque[int] = deque(maxlen=30)  # recent minimap match strength
         last_probe = 0.0
+        # Standing still: the minimap doesn't change, so the last match is reused for a moment
+        # instead of matching again (a full match still runs at least every STILL_REUSE_S).
+        still = StillMinimap(mask)
+        last_fix: tuple[str, Fix, float] | None = None  # (map, fix, when matched)
+        # Same for the in-game map window: a patch in its middle tells whether it was panned.
+        map_still = StillMinimap(np.full((MAP_PATCH, MAP_PATCH), 255, np.uint8))
+        last_view = None  # (view, when found, patch region)
         while not self._stop:
             t0 = time.perf_counter()
             with self._lock:
                 if self._map_dirty:  # map picked by hand in the tray menu
                     maps.set_active(self._map_name)
+                    last_fix = None
                     db, index, smooth = self.db, self.db.by_key(), None
                     self._load_layers(self._map_name)
                     self._map_dirty = False
@@ -263,25 +300,52 @@ class TrackerWorker(QThread):
             # ---- In-game map screen open: follow its pan/zoom until it closes ----
             if on_map_screen:
                 locator = maps.locator(maps.active)
-                s = probe.score(grab) if probe_learned else None
-                if s is not None and s < probe.CLOSED:
-                    view = None
-                    view_misses = 99  # the window's title bar is gone: closed, no need to wait
+                view = None
+                # The map sitting still (not panned or zoomed): only look at the title bar (is it
+                # still open?) and a patch in the middle of the map (did it move?), in one small
+                # capture, ~30 times a second. Closing then hides the markers within a frame or two.
+                if probe_learned and last_view is not None and time.perf_counter() - last_view[1] < STILL_REUSE_S:
+                    strip_img, patch = grab.grab_many([probe.region, last_view[2]])
+                    s = probe.score_image(strip_img)
+                    if s is not None and s < probe.CLOSED:
+                        view_misses = 99  # the window's title bar is gone: closed
+                    elif map_still.same(patch):
+                        _sleep_until(t0 + MAP_STILL_PERIOD_S, lambda: self._stop)
+                        continue
+                if view_misses < 99:
+                    screen = grab.grab()  # one capture; the title-bar strip is cut from it
+                    t_cap = time.perf_counter()
+                    s = probe.score_image(probe.crop(screen)) if probe_learned else None
+                    if s is not None and s < probe.CLOSED:
+                        view_misses = 99  # the window's title bar is gone: closed, no need to wait
+                    else:
+                        view = detector.detect(locator, screen) if locator else None
+                    self._mlog(f"map open: capture {(t_cap - t0) * 1000:.0f} ms, title bar "
+                               + ("not learned" if s is None else f"{s:.2f}")
+                               + (", map found" if view is not None else ", map NOT found")
+                               + f", frame took {(time.perf_counter() - t0) * 1000:.0f} ms")
                 else:
-                    screen = grab.grab()
-                    view = detector.detect(locator, screen) if locator else None
+                    self._mlog(f"map still: title bar {s:.2f}, closed")
                 if view is not None:
                     view_misses = 0
                     view_frames += 1
                     self._emit_view(view, locator, db, index, last_player, mon)
+                    patch_r = _center_patch(view.viewport, mon)
+                    map_still.remember(screen[patch_r["y"]:patch_r["y"] + patch_r["h"],
+                                              patch_r["x"]:patch_r["x"] + patch_r["w"]])
+                    last_view = (view, time.perf_counter(), patch_r)
                     if not probe_learned and view_frames >= 3:  # viewport has settled by now
                         probe_learned = probe.learn(screen, view.viewport)
                 else:
+                    last_view = None
                     view_misses += 1
                     # Hide straight away so stale markers never hang around; give the matcher one
                     # more try before leaving map mode (a single frame can fail mid-zoom).
                     self.view_ready.emit(OverlayState(False))
+                    self._mlog("markers hidden")
                     if view_misses >= 2:  # map closed
+                        self._mlog("left map mode (" + ("title bar gone" if view_misses >= 99 else "no match twice")
+                                   + "), minimap markers back")
                         on_map_screen = False
                         detector.reset_viewport()
                         inlier_hist.clear()
@@ -298,9 +362,32 @@ class TrackerWorker(QThread):
                 _sleep_until(t0 + 0.5, lambda: self._stop)
                 continue
 
-            img = grab.grab(mm)
+            # The minimap and the map window's title-bar strip in one capture (each capture waits
+            # for a screen refresh, so two would cost twice the time).
+            if cfg["map_screen_mode"] and probe.ready:
+                img, strip = grab.grab_many([mm, probe.region])
+            else:
+                img, strip = grab.grab(mm), None
             now = time.perf_counter()
-            name, locator, fix, switched = maps.step(img, mask, mm_upscale, now)
+            s = probe.score_image(strip) if cfg["map_screen_mode"] else None
+            title_bar = s is not None and s >= probe.OPEN and maps.locator(maps.active) is not None
+            reused = (not title_bar and last_fix is not None and last_fix[0] == maps.active
+                      and now - last_fix[2] < STILL_REUSE_S and still.same(img))
+            if title_bar:
+                # The map window is opening: take the minimap's markers off right away (finding the
+                # map in the window takes ~170 ms more) and don't match the minimap this frame.
+                self.state_ready.emit(OverlayState(False))
+                self._mlog(f"title bar seen ({s:.2f}): minimap markers off")
+                name, locator, fix, switched = maps.active, maps.locator(maps.active), None, False
+            elif reused:
+                name, locator, fix, switched = maps.active, maps.locator(maps.active), last_fix[1], False
+            else:
+                name, locator, fix, switched = maps.step(img, mask, mm_upscale, now)
+                if fix is not None:
+                    still.remember(img)
+                    last_fix = (name, fix, now)
+                else:
+                    last_fix = None
             if switched:
                 db = load_db(name)
                 index, smooth = db.by_key(), None
@@ -320,7 +407,9 @@ class TrackerWorker(QThread):
                 if locator:
                     locator.reset()
 
-            if smooth is not None:
+            if title_bar:
+                pass  # map window opening: the minimap markers stay off
+            elif smooth is not None:
                 f = Fix(smooth, 0, 0)
                 player = locator.work_to_full(f.apply([[w / 2.0, h / 2.0]]))[0]
                 last_player = player
@@ -355,25 +444,35 @@ class TrackerWorker(QThread):
                 self.state_ready.emit(OverlayState(True, False, [], status))
 
             # Has the in-game map been opened? It's a window, and half the minimap still shows beside
-            # it, so the minimap may keep matching (just with far fewer features). Check when:
+            # it, so the minimap may keep matching (just with far fewer features). The full check
+            # (~70 ms) runs when:
             #  - the remembered strip of the map window's title bar is on screen (instant, ~1 ms),
-            #  - the minimap has been lost for a moment,
             #  - its match suddenly got much weaker than usual,
-            #  - and every few seconds anyway (until the title bar has been learned).
-            if fix is not None:
+            #  - the minimap has been lost for a moment (menus, loading: at most every 0.5 s, or 3 s
+            #    once the title bar is known, as that catches the map straight away),
+            #  - and every map_screen_probe_s anyway until the title bar is known; every 5 s after
+            #    (in case the game's UI changed and the strip no longer matches).
+            if fix is not None and not reused:
                 inlier_hist.append(fix.inliers)
-            s = probe.score(grab) if cfg["map_screen_mode"] else None
-            title_bar = s is not None and s >= probe.OPEN
             weak = (fix is not None and len(inlier_hist) >= 10
                     and fix.inliers < 0.5 * float(np.median(inlier_hist)))
-            lost = fix is None and now - last_ok >= cfg["map_screen_after_s"]
-            due = now - last_probe >= float(cfg["map_screen_probe_s"])
+            since = now - last_probe
+            lost = (fix is None and now - last_ok >= cfg["map_screen_after_s"]
+                    and since >= (3.0 if probe.ready else 0.5))
+            due = since >= (max(5.0, float(cfg["map_screen_probe_s"])) if probe.ready
+                            else float(cfg["map_screen_probe_s"]))
             if (cfg["map_screen_mode"] and (title_bar or lost or weak or due)
                     and maps.locator(maps.active) is not None):
                 last_probe = now
                 view = detector.detect(maps.locator(maps.active), grab.grab())
+                why = ("title bar" if title_bar else "weak minimap" if weak else "minimap lost" if lost
+                       else "regular check")
+                self._mlog(f"map check ({why}, title bar " + ("not learned" if s is None else f"{s:.2f}")
+                           + "): " + ("FOUND, map markers on" if view is not None else "no map")
+                           + f", took {(time.perf_counter() - now) * 1000:.0f} ms")
                 if view is not None:
                     on_map_screen, view_misses, smooth = True, 0, None
+                    last_fix = last_view = None
                     view_frames = 1
                     # Found via the title bar: it's confirmed. Found another way: (re)learn it.
                     probe_learned = title_bar
@@ -732,6 +831,12 @@ class App:
     def start_workers(self) -> None:
         db = self.db = load_db(self.cfg["active_map"])
         self.tracker = TrackerWorker(self.cfg, db)
+        # Maps already loaded by the previous tracker are reused (a tray toggle doesn't load them
+        # again), unless the settings they were built with changed.
+        key = (self.cfg["map_work_max_dim"], self.cfg["min_inliers"])
+        if getattr(self, "_locators_key", None) != key:
+            self._locators, self._locators_key = {}, key
+        self.tracker.locators = self._locators
         self.tracker.state_ready.connect(self.overlay.set_state)
         self.tracker.view_ready.connect(self.map_overlay.set_state)
         self.tracker.map_screen.connect(self.on_map_screen)
@@ -751,7 +856,8 @@ class App:
         for wkr in (self.tracker, self.quests):
             if wkr is not None:
                 wkr.stop()
-                wkr.wait(5000)
+                if not wkr.wait(5000) and wkr is self.tracker:
+                    self._locators = {}  # still running: don't share its maps with the next one
         self.tracker = self.quests = None
 
     def restart(self) -> None:

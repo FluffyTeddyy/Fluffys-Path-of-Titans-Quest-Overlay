@@ -7,11 +7,15 @@ import cv2
 import numpy as np
 
 
+# (v - 50) * 255/150, clipped: as a lookup table (same numbers, ~10x faster than float maths).
+_STRETCH = np.clip((np.arange(256, dtype=np.float32) - 50.0) * (255.0 / 150.0), 0, 255).astype(np.uint8)
+
+
 def brighten_colored_text(bgr: np.ndarray) -> np.ndarray:
     """Quest titles are drawn in red/blue/green. In plain grayscale dark red almost vanishes,
     so take each pixel's brightest channel and stretch the contrast instead."""
-    m = bgr.max(axis=2).astype(np.float32)
-    m = np.clip((m - 50.0) * (255.0 / 150.0), 0, 255).astype(np.uint8)
+    b, g, r = cv2.split(bgr)
+    m = cv2.LUT(cv2.max(cv2.max(b, g), r), _STRETCH)
     return cv2.cvtColor(m, cv2.COLOR_GRAY2BGR)
 
 

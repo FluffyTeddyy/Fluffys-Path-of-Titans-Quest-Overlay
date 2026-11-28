@@ -61,6 +61,9 @@ class FakeGrab:
     def __init__(self, monitor_index: int = 1):
         self.monitor = {"left": 0, "top": 0, "width": 1920, "height": 1200}
 
+    def grab_many(self, regions):
+        return [self.grab(r) for r in regions]
+
     def grab(self, r=None):
         im = FakeGrab.img
         return im.copy() if r is None else np.ascontiguousarray(im[r["y"]:r["y"] + r["h"], r["x"]:r["x"] + r["w"]])

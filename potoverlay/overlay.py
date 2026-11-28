@@ -167,6 +167,7 @@ class Overlay(_ClickThroughWindow):
         """Fish buff lines: (text, colour, style)."""
         self.notes = list(notes)
         self.apply_geometry(self.cfg, self.monitor)
+        self.update()
 
     def set_state(self, state: OverlayState) -> None:
         self.state = state
@@ -174,7 +175,20 @@ class Overlay(_ClickThroughWindow):
         if rows != self._legend_rows:
             self._legend_rows = rows
             self.apply_geometry(self.cfg, self.monitor)
-        self.update()
+            self._painted = None
+        # Repaint only when something visible changed (a marker moved half a pixel or more, an
+        # arrow turned, text changed): standing still, that's most frames.
+        key = (state.visible, state.tracking, state.status, tuple(state.legend),
+               tuple((m.color, m.style, m.ring, m.inside, m.label) for m in state.markers),
+               tuple(len(z) for z in state.zones))
+        pos = np.array([(m.x, m.y) for m in state.markers] + [(m.angle * 40, 0) for m in state.markers]
+                       + [tuple(z[0]) for z in state.zones] + [tuple(z[len(z) // 2]) for z in state.zones],
+                       np.float64).reshape(-1, 2)
+        last = getattr(self, "_painted", None)
+        if (last is None or last[0] != key or last[1].shape != pos.shape
+                or (len(pos) and float(np.max(np.abs(last[1] - pos))) >= 0.5)):
+            self._painted = (key, pos)
+            self.update()
 
     def flash(self, text: str, ms: int = 3000) -> None:
         """Show a short message under the minimap (e.g. "quests refreshed") for a few seconds."""

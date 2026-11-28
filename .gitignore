@@ -12,6 +12,7 @@ data/vulnona/
 # Personal: your settings, logs and debug images
 config.json
 data/quest_log.txt
+data/map_timing.log
 data/fish_buffs.json
 data/reports/
 data/calibration.png

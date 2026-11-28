@@ -18,6 +18,8 @@ class MultiMapTracker:
     Every frame the selected map is tried. Once it has failed for `search_after_s`, one other map is
     also tried per frame (round robin). A switch needs `confirm` matches in a row on that map, each
     with at least `min_switch_inliers` agreeing features, so a menu or loading screen can't trigger it.
+    Maps tried during a search are unloaded again once the active one has tracked fine for
+    `unload_after_s` (each loaded map holds ~150 MB; it loads again in under half a second if needed).
     """
 
     def __init__(
@@ -29,6 +31,8 @@ class MultiMapTracker:
         search_after_s: float = 1.5,
         confirm: int = 3,
         min_switch_inliers: int = 25,
+        unload_after_s: float = 60.0,
+        locators: dict | None = None,
     ):
         self.names = list(map_names)
         self.active = active if active in self.names else (self.names[0] if self.names else "")
@@ -38,12 +42,26 @@ class MultiMapTracker:
         self.confirm = confirm
         self.min_switch_inliers = min_switch_inliers
         self.errors: dict[str, str] = {}
-        self._locators: dict[str, MapLocator] = {}
+        # Loaded maps. May be handed over from the previous tracker (tray toggles restart it), so
+        # they aren't loaded again; one whose picture was replaced since (data update) is dropped.
+        self._locators: dict[str, MapLocator] = locators if locators is not None else {}
+        for n, loc in list(self._locators.items()):
+            try:
+                st = loc.map_path.stat()
+                fresh = (st.st_size, st.st_mtime_ns) == getattr(loc, "source_stamp", None)
+            except OSError:
+                fresh = False
+            if fresh:
+                loc.reset()
+            else:
+                del self._locators[n]
         self._last_ok: float | None = None
         self._rr = 0
         self._streak_map: str | None = None
         self._streak = 0
         self.searching: str | None = None  # map being tried right now, for the status text
+        self.unload_after_s = unload_after_s
+        self._calm_since: float | None = None  # tracking the active map without searching since
 
     def locator(self, name: str) -> MapLocator | None:
         if name not in self._locators and name not in self.errors:
@@ -53,6 +71,13 @@ class MultiMapTracker:
                 log.exception("Could not load map %s", name)
                 self.errors[name] = str(e)
         return self._locators.get(name)
+
+    def _unload_others(self) -> None:
+        dropped = [n for n in self._locators if n != self.active]
+        for n in dropped:
+            del self._locators[n]
+        if dropped:
+            log.info("Unloaded maps not in use: %s", ", ".join(dropped))
 
     def set_active(self, name: str) -> None:
         if name != self.active:
@@ -72,6 +97,10 @@ class MultiMapTracker:
             self._last_ok = now
             self._streak_map, self._streak = None, 0
             self.searching = None
+            if self._calm_since is None:
+                self._calm_since = now
+            elif len(self._locators) > 1 and now - self._calm_since >= self.unload_after_s:
+                self._unload_others()
             return self.active, loc, fix, False
 
         lost_for = math.inf if self._last_ok is None else now - self._last_ok
@@ -82,6 +111,7 @@ class MultiMapTracker:
 
         cand = self._streak_map or others[self._rr % len(others)]
         self.searching = cand
+        self._calm_since = None
         cl = self.locator(cand)
         cf = cl.locate(img, mask, upscale) if cl else None
         if cf is not None and cf.inliers >= self.min_switch_inliers:

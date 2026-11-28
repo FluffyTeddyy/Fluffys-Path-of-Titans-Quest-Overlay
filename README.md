@@ -22,7 +22,7 @@ It only reads pixels from the screen. It never touches game files or memory. The
 ## Quick start
 
 1. Download `PoT-Quest-Overlay-<version>.zip` from the [latest release](https://github.com/FluffyTeddyy/Teddys-PoT-Overlay/releases/latest) and unzip it somewhere **outside** Documents/Desktop, e.g. `C:\Games\pot-quest-overlay` (Windows' ransomware protection can block it inside Documents).
-2. Double-click **`run.bat`**. The first time, it sets itself up: it finds Python 3.12 (or offers to install it), creates its own `.venv` folder, installs the packages (~200 MB download, a few minutes) and downloads the maps (~21 MB). After that it starts in a second or two.
+2. Double-click **`run.bat`**. The first time, it sets itself up: it finds Python 3.12 (or offers to install it), creates its own `.venv` folder, installs the packages (~150 MB download, a few minutes; about 230 MB on disk once unused parts are removed) and downloads the maps (~21 MB). After that it starts in a second or two.
 3. In Path of Titans use **Windowed Fullscreen / Borderless**.
 4. No setup for your screen size: the game's HUD scales with screen height from the top-right corner, so the app works out where the minimap and quest list are for any resolution (tested at 1080p, 1200p, 1440p and 4K). It also reads the game's own *HUD Scale* setting. Only if markers look off (unusual HUD settings) run `calibrate.bat`: have the game open, switch to it within 5 seconds, then drag a box around the minimap (Enter) and the quest list (Enter). That's remembered per resolution.
 
@@ -115,12 +115,14 @@ All settings are listed with comments in [potoverlay/config.py](potoverlay/confi
 | `python -m tools.preview` | Draws the overlay onto `data/calibration.png` (OCR + matching + markers) → `data/preview.png` |
 | `python -m tools.build_quests` | Rebuild `data/quests/*.json` from the downloaded data |
 | `python -m tools.build_item_colors` | Work out each item's marker colour from its picture on Potservers (`data/item_colors.json`) |
+| `python -m tools.trim_install` | Remove the parts of the installed packages the overlay never uses (Qt's QML engine, Designer, translations, a video library): about 180 MB. Runs by itself after setup and on every start |
 | `python -m tools.fetch_vulnona` | Re-download VulnonaMAP's water data (3 small files) and rebuild `data/freshwater/*.json` (`python -m tools.build_freshwater` rebuilds without downloading) |
 | `python -m tests.test_basics` | OCR, quest matching (incl. a real HUD screenshot), markers, capture hiding |
 | `python -m tests.test_e2e` | Shows a fake minimap + quest list for a few seconds and runs the whole app against them |
 | `python -m tests.test_mapview` | In-game map detection on simulated map screens; gameplay screenshots must not trigger it |
 | `python -m tests.test_modes` | Minimap → map screen → minimap switching, with scripted frames |
 | `python -m tests.test_speed_menu` | Tray *Update speed* presets and custom values from config.json |
+| `python -m tests.test_focus` | The overlay stays on while the game is in view but another window has the focus |
 | `python -m tests.test_refresh` | F9 quest refresh, the quest log, and that F9 can be registered |
 | `python -m tests.test_layers` | Food layers: data (fish spawns are on water), placement, the Food menu, no needless repaints |
 | `python -m tests.test_update_flow` | Tray "Update quest data": runs in the background, shows progress, overlay keeps working, reloads by itself |

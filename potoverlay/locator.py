@@ -7,6 +7,7 @@ minimap that zooms or rotates with the camera.
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import math
 from dataclasses import dataclass
@@ -45,6 +46,42 @@ def build_minimap_mask(w: int, h: int, shape: str, center_mask: float, edge_mask
     return mask
 
 
+class StillMinimap:
+    """Is the minimap the same picture as at the last full match? Standing still, matching it again
+    (~25 ms of SIFT and matching) would give the same answer.
+
+    Compares small grey thumbnails. The limit is set per match from how much the thumbnail would
+    change if the minimap moved by one pixel (a quarter of that), so any real movement or turning
+    still gets a full match, while noise and tiny animations don't."""
+
+    SIZE = 96
+    SHARE = 0.25  # of a 1-pixel move's change
+
+    def __init__(self, mask: np.ndarray):
+        self.mask = cv2.resize(mask, (self.SIZE, self.SIZE), interpolation=cv2.INTER_NEAREST) > 0
+        self.ref: np.ndarray | None = None
+        self.limit = 0.0
+
+    def _thumb(self, img: np.ndarray) -> np.ndarray:
+        g = img if img.ndim == 2 else cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        return cv2.resize(g, (self.SIZE, self.SIZE), interpolation=cv2.INTER_AREA).astype(np.int16)
+
+    def same(self, img: np.ndarray) -> bool:
+        if self.ref is None:
+            return False
+        return float(np.abs(self._thumb(img) - self.ref)[self.mask].mean()) < self.limit
+
+    def remember(self, img: np.ndarray) -> None:
+        """After a full match: this picture is the reference now."""
+        self.ref = self._thumb(img)
+        h, w = img.shape[:2]
+        moved = cv2.warpAffine(img, np.float32([[1, 0, 1], [0, 1, 0]]), (w, h), borderMode=cv2.BORDER_REPLICATE)
+        self.limit = self.SHARE * float(np.abs(self._thumb(moved) - self.ref)[self.mask].mean())
+
+    def reset(self) -> None:
+        self.ref = None
+
+
 @dataclass
 class Fix:
     """A minimap -> work-map transform. M is 2x3: [x', y'] = M @ [x, y, 1]."""
@@ -71,6 +108,19 @@ class Fix:
         return pts @ inv[:, :2].T + inv[:, 2]
 
 
+def _remove_old_caches(keep: Path, map_stem: str) -> None:
+    """Delete this map's older feature caches (other picture versions, older formats). Only names
+    "<map>_<digit>..." count, so a map called "riparia_old" keeps its own."""
+    for old in keep.parent.glob(f"{map_stem}_*.npz"):
+        rest = old.name[len(map_stem) + 1:]
+        if old != keep and rest[:1].isdigit():
+            try:
+                old.unlink()
+                log.info("Removed old feature cache %s", old.name)
+            except OSError:
+                pass
+
+
 def fix_from_params(tx: float, ty: float, scale: float, angle: float) -> np.ndarray:
     c, s = math.cos(angle) * scale, math.sin(angle) * scale
     return np.array([[c, -s, tx], [s, c, ty]], np.float64)
@@ -86,26 +136,18 @@ class MapLocator:
         ratio: float = 0.8,
     ):
         self.map_path = Path(map_path)
-        full = imread_any(self.map_path)
-        if full is None:
-            raise FileNotFoundError(f"Could not read map image: {self.map_path}")
-        fh, fw = full.shape[:2]
-        self.full_size = (fw, fh)
-        self.work_scale = min(1.0, work_max_dim / max(fw, fh))
-        if self.work_scale < 1.0:
-            work = cv2.resize(full, None, fx=self.work_scale, fy=self.work_scale, interpolation=cv2.INTER_AREA)
-        else:
-            work = full
-        self.work_size = (work.shape[1], work.shape[0])
-        # Kept (small, grey) to check where the in-game map window ends.
-        self.work_gray = cv2.cvtColor(work, cv2.COLOR_BGR2GRAY)
+        st = self.map_path.stat()
+        self.source_stamp = (st.st_size, st.st_mtime_ns)  # to tell when the picture was replaced
         self.min_inliers = min_inliers
         self.ratio = ratio
         # Lower contrast threshold than the default (0.04): terrain textures are soft.
         self.sift = cv2.SIFT_create(contrastThreshold=CONTRAST_THRESHOLD)
         # For the minimap only the strongest features are needed; more just costs time.
         self.sift_query = cv2.SIFT_create(nfeatures=QUERY_FEATURES, contrastThreshold=CONTRAST_THRESHOLD)
-        self.kp_xy, self.desc = self._features(work, cache_dir)
+        # work_gray: the map (work size, grey), kept to check where the in-game map window ends.
+        fw, fh, self.work_scale, self.work_gray, self.kp_xy, self.desc = self._prepare(work_max_dim, cache_dir)
+        self.full_size = (fw, fh)
+        self.work_size = (self.work_gray.shape[1], self.work_gray.shape[0])
         log.info("Map %s: %dx%d (work %dx%d), %d features",
                  self.map_path.name, fw, fh, *self.work_size, len(self.kp_xy))
 
@@ -120,21 +162,36 @@ class MapLocator:
         self._sift_view_n = 0
 
     # ---------- setup ----------
-    def _features(self, work: np.ndarray, cache_dir: Path | None):
+    def _prepare(self, work_max_dim: int, cache_dir: Path | None):
+        """(full w, full h, work scale, work-size grey map, feature xy, descriptors), from the cache
+        when it was made from this exact image (no need to decode the big picture then).
+
+        The cache is named after the picture's content, not its file date: a data update that
+        downloads the same picture again doesn't recompute anything. Descriptors are stored as
+        uint8 (SIFT values are whole numbers 0-255): a quarter of the size, same matches."""
         cache = None
         if cache_dir is not None:
-            st = self.map_path.stat()
-            key = (f"{self.map_path.stem}_{work.shape[1]}x{work.shape[0]}_{st.st_size}_{int(st.st_mtime)}"
-                   f"_c{CONTRAST_THRESHOLD}.npz")
-            cache = Path(cache_dir) / key
+            digest = hashlib.sha1(self.map_path.read_bytes()).hexdigest()[:16]
+            cache = Path(cache_dir) / f"{self.map_path.stem}_{work_max_dim}_{digest}_c{CONTRAST_THRESHOLD}_v2.npz"
             if cache.exists():
                 try:
-                    data = np.load(cache)
-                    return data["xy"], data["desc"]
-                except Exception:  # corrupt cache, rebuild
+                    with np.load(cache) as d:
+                        fw, fh = (int(v) for v in d["full_size"])
+                        out = (fw, fh, float(d["work_scale"]), d["work_gray"], d["xy"],
+                               d["desc"].astype(np.float32))
+                    _remove_old_caches(cache, self.map_path.stem)
+                    return out
+                except Exception:  # corrupt or old cache, rebuild
                     log.warning("Ignoring bad feature cache %s", cache)
-        log.info("Computing map features for %s (first run only, may take a bit)...", self.map_path.name)
+        full = imread_any(self.map_path)
+        if full is None:
+            raise FileNotFoundError(f"Could not read map image: {self.map_path}")
+        fh, fw = full.shape[:2]
+        work_scale = min(1.0, work_max_dim / max(fw, fh))
+        work = (cv2.resize(full, None, fx=work_scale, fy=work_scale, interpolation=cv2.INTER_AREA)
+                if work_scale < 1.0 else full)
         gray = cv2.cvtColor(work, cv2.COLOR_BGR2GRAY)
+        log.info("Computing map features for %s (first run only, may take a bit)...", self.map_path.name)
         kps, desc = self.sift.detectAndCompute(gray, None)
         if desc is None or len(kps) < 50:
             raise ValueError(f"Map image {self.map_path.name} has too little detail to match against")
@@ -143,10 +200,14 @@ class MapLocator:
         if cache is not None:
             try:
                 cache.parent.mkdir(parents=True, exist_ok=True)
-                np.savez(cache, xy=xy, desc=desc)
+                tmp = cache.with_name(cache.stem + ".part.npz")
+                np.savez(tmp, full_size=np.array([fw, fh]), work_scale=np.float64(work_scale), work_gray=gray,
+                         xy=xy, desc=np.clip(np.rint(desc), 0, 255).astype(np.uint8))
+                tmp.replace(cache)
+                _remove_old_caches(cache, self.map_path.stem)
             except OSError as e:
                 log.warning("Could not write feature cache: %s", e)
-        return xy, desc
+        return fw, fh, work_scale, gray, xy, desc
 
     # ---------- coordinate helpers ----------
     def full_to_work(self, pts) -> np.ndarray:
@@ -237,8 +298,11 @@ class MapLocator:
         """Match only against map features near the last known position."""
         last = self.last
         center = last.apply([[w / 2.0, h / 2.0]])[0]
-        # The minimap's own footprint plus room for a few frames of movement.
-        radius = 0.75 * max(w, h) * last.scale + 48
+        # The minimap's own footprint (as far out as its features reach: about half its width for a
+        # round minimap) plus room for a few frames of movement. Fewer map features to compare
+        # against than a fixed 0.75 x width; a miss just falls back to the global match.
+        reach = float(np.sqrt(np.max(np.sum((q_xy - np.float32([w / 2.0, h / 2.0])) ** 2, axis=1))))
+        radius = (max(reach, 0.3 * max(w, h)) + 0.1 * max(w, h)) * last.scale + 48
         d2 = np.sum((self.kp_xy - center.astype(np.float32)) ** 2, axis=1)
         idx = np.nonzero(d2 < radius * radius)[0]
         if len(idx) < self.min_inliers * 2:

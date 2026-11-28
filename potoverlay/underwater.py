@@ -26,6 +26,10 @@ class Underwater:
     def __init__(self, points: np.ndarray):
         pts = np.asarray(points, np.float64).reshape(-1, 2)
         self._codes = np.unique(_codes(pts)) if len(pts) else np.zeros(0, np.int64)
+        # Every whole pixel within one pixel of a spawn, sorted once: a lookup is then one binary
+        # search per point (this runs every frame while the toggle is on).
+        near = [self._codes + dx * _STRIDE + dy for dx in (-1, 0, 1) for dy in (-1, 0, 1)]
+        self._near = np.unique(np.concatenate(near)) if len(self._codes) else self._codes
 
     def __len__(self) -> int:
         return len(self._codes)
@@ -36,11 +40,8 @@ class Underwater:
         if not len(pts) or not len(self._codes):
             return np.zeros(len(pts), bool)
         base = _codes(pts)
-        hit = np.zeros(len(pts), bool)
-        for dx in (-1, 0, 1):
-            for dy in (-1, 0, 1):
-                hit |= np.isin(base + dx * _STRIDE + dy, self._codes)
-        return hit
+        i = np.searchsorted(self._near, base)
+        return self._near[np.minimum(i, len(self._near) - 1)] == base
 
     def dry(self, points) -> list:
         """The points that aren't underwater (same type of items as given)."""

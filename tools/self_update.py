@@ -10,6 +10,7 @@ config.json, the .venv, the map images and downloaded data, the quest log, your 
 and quests you made in the quest editor (they live in data/quests and are kept by build_quests).
 Files that an older version shipped and the new one doesn't are removed. If requirements.txt
 changed, the packages are updated too. Anything going wrong leaves the current version in place.
+Then unused package files are removed (tools.trim_install; quick when there's nothing to do).
 
 Turn it off with "check_for_app_updates": false in config.json.
 """
@@ -138,7 +139,7 @@ def install(zip_url: str, version: str) -> None:
         if _sha(ROOT / "requirements.txt") != req_before:
             print("Updating Python packages...", flush=True)
             subprocess.run([sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "-q",
-                            "-r", str(ROOT / "requirements.txt")], check=False)
+                            "--no-cache-dir", "-r", str(ROOT / "requirements.txt")], check=False)
         print(f"Updated to {version}.", flush=True)
     finally:
         shutil.rmtree(work, ignore_errors=True)
@@ -148,6 +149,23 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--check", action="store_true", help="only report, don't install")
     args = ap.parse_args()
+    code = update(args.check)
+    if not args.check:
+        trim()
+    return code
+
+
+def trim() -> None:
+    """Remove package files the overlay never uses (after an update too: imported only now)."""
+    try:
+        sys.path.insert(0, str(ROOT))
+        from tools import trim_install
+        trim_install.trim(verbose=True)
+    except Exception as e:  # never stop the overlay from starting
+        print(f"(Couldn't remove unused package files: {e})", flush=True)
+
+
+def update(check_only: bool) -> int:
     name = repo()
     if not name or not enabled():
         return 0
@@ -163,7 +181,7 @@ def main() -> int:
     print(f"A new version of the overlay is out: {rel['version']} (you have {mine}).", flush=True)
     if rel["notes"]:
         print("  " + rel["notes"].replace("\n", "\n  ")[:800], flush=True)
-    if args.check:
+    if check_only:
         return 0
     try:
         print("Downloading and installing it...", flush=True)

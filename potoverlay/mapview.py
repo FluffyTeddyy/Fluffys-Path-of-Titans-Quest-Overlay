@@ -195,10 +195,23 @@ class MapWindowProbe:
     def score(self, grab) -> float | None:
         if not self.ready:
             return None
-        img = cv2.cvtColor(grab.grab(self.region), cv2.COLOR_BGR2GRAY)
+        return self.score_image(grab.grab(self.region))
+
+    def score_image(self, strip_bgr: np.ndarray | None) -> float | None:
+        """Same, for the strip already captured (from a bigger capture, see ScreenGrabber.grab_many)."""
+        if not self.ready or strip_bgr is None:
+            return None
+        img = cv2.cvtColor(strip_bgr, cv2.COLOR_BGR2GRAY)
         if img.shape != self.template.shape:
             return None
         return float(cv2.matchTemplate(img, self.template, cv2.TM_CCOEFF_NORMED)[0, 0])
+
+    def crop(self, screen_bgr: np.ndarray) -> np.ndarray | None:
+        """The strip out of a full-screen capture."""
+        if not self.ready:
+            return None
+        r = self.region
+        return screen_bgr[int(r["y"]):int(r["y"]) + int(r["h"]), int(r["x"]):int(r["x"]) + int(r["w"])]
 
     def learn(self, screen_bgr: np.ndarray, viewport: tuple[float, float, float, float]) -> bool:
         vx0, vy0, vx1, _ = viewport

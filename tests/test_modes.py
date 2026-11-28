@@ -30,11 +30,16 @@ HUD = np.ascontiguousarray(np.pad(HUD, ((0, 1200 - HUD.shape[0]), (0, 1920 - HUD
 SCRIPT = [(0.0, "hud"), (3.0, "map"), (6.0, "hud"), (8.0, "map"), (10.0, "hud")]
 T0 = time.perf_counter()
 frames: dict[str, np.ndarray] = {"hud": HUD}
+CHEAP: list[float] = []  # times of combined small captures (minimap + title bar, or map still checks)
 
 
 class FakeGrabber:
     def __init__(self, monitor_index: int = 1):
         self.monitor = {"left": 0, "top": 0, "width": 1920, "height": 1200}
+
+    def grab_many(self, regions):
+        CHEAP.append(time.perf_counter() - T0)
+        return [self.grab(r) for r in regions]
 
     def grab(self, region=None):
         t = time.perf_counter() - T0
@@ -112,7 +117,17 @@ def main() -> int:
     check("map screen markers sent", bool(views), f"{len(views)} updates")
     in_map = [t for t, k, s in log if k == "view" and s.visible and 4.5 < t < 6.0]
     rate = len(in_map) / 1.5
-    check("map updates at 10+ per second", rate >= 10, f"{rate:.1f}/s")
+    if "--real" in sys.argv:
+        # The map sits still: it's matched again twice a second, and in between only the title bar
+        # and a patch of the map are checked, many times a second (so closing is seen at once).
+        check("still map: matched again at least twice a second", rate >= 1.8, f"{rate:.1f}/s")
+        cheap = len([t for t in CHEAP if 4.5 < t < 6.0]) / 1.5
+        check("still map: quick open/closed checks 20+ per second", cheap >= 20, f"{cheap:.1f}/s")
+        off = [t for t, k, s in log if k == "minimap" and not s.visible and 8.0 <= t < 9.0]
+        check("2nd open: minimap markers off within 0.15 s", bool(off) and off[0] - 8.0 < 0.15,
+              f"{off[0] - 8.0:.2f} s" if off else "never")
+    else:
+        check("map updates at 10+ per second", rate >= 10, f"{rate:.1f}/s")
     if views:
         v = views[-1]
         names = {m.label for m in v.markers}

@@ -8,6 +8,7 @@ import json
 import logging
 import re
 from dataclasses import dataclass, replace
+from pathlib import Path
 
 import numpy as np
 
@@ -209,10 +210,22 @@ def hoard_layer(map_name: str, label: str, items_read=()) -> Layer | None:
     return Layer(kind, to_image(map_name, np.vstack(pts)))
 
 
+_MAP_DATA: dict[Path, tuple[tuple[int, int], dict]] = {}
+
+
 def _map_data(map_name: str) -> dict | None:
+    """The map's Potservers data (1 MB of JSON), parsed once and kept until the file changes (a data
+    update). Shared: callers must not change it."""
     path = C.DATA_DIR / "potservers" / f"map_{map_name}.json"
     try:
-        return json.loads(path.read_text(encoding="utf-8"))["data"]
+        st = path.stat()
+        stamp = (st.st_mtime_ns, st.st_size)
+        hit = _MAP_DATA.get(path)
+        if hit and hit[0] == stamp:
+            return hit[1]
+        data = json.loads(path.read_text(encoding="utf-8"))["data"]
+        _MAP_DATA[path] = (stamp, data)
+        return data
     except (OSError, ValueError, KeyError) as e:
         log.info("No map data for layers (%s): %s", map_name, e)
         return None

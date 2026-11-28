@@ -54,10 +54,12 @@ if not exist ".venv\Scripts\python.exe" goto :venvfail
 
 :packages
 echo.
-echo Installing packages (about 200 MB download the first time, a few minutes)...
-".venv\Scripts\python.exe" -m pip install --disable-pip-version-check -q --upgrade pip
-".venv\Scripts\python.exe" -m pip install --disable-pip-version-check -r requirements.txt
+echo Installing packages (about 150 MB download the first time, a few minutes)...
+".venv\Scripts\python.exe" -m pip install --disable-pip-version-check -q --no-cache-dir --upgrade pip
+".venv\Scripts\python.exe" -m pip install --disable-pip-version-check --no-cache-dir -r requirements.txt
 if errorlevel 1 goto :pipfail
+rem Unused parts of the packages (Qt's QML engine, designer, video codecs...): about 180 MB less.
+".venv\Scripts\python.exe" -m tools.trim_install
 
 set "NEEDMAPS="
 for %%M in (riparia gondwa panjura) do if not exist "data\maps\%%M.webp" set "NEEDMAPS=1"
