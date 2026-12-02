@@ -377,6 +377,28 @@ def test_item_colors() -> None:
     check("two green items at once still look different", gap >= MIN_COLOR_GAP, f"{cols} gap {gap:.0f}")
 
 
+def test_removed_spawns() -> None:
+    print("spawns the game deletes (rat hole burrows) are left out")
+    import cv2
+    from potoverlay.layers import load_layers, spawn_index
+    for m, gone in (("riparia", 26), ("gondwa", 7), ("panjura", 0)):
+        raw = json.loads((C.DATA_DIR / "potservers" / f"map_{m}.json").read_text(encoding="utf-8"))["data"]
+        before = {k["id"]: len(k["points"]) for k in raw["markers"] if k.get("points")}
+        after = {k: len(p) for k, p in spawn_index(m).items()}
+        check(f"{m}: {gone} burrows left out, nothing else touched",
+              after["burrow"] == before["burrow"] - gone and
+              all(after[k] == n for k, n in before.items() if k != "burrow"),
+              f"{before['burrow']} -> {after['burrow']}")
+        check(f"{m}: the food layer too", len(load_layers(m, ["burrow"])[0].points) == after["burrow"])
+    raw = json.loads((C.DATA_DIR / "potservers" / "map_riparia.json").read_text(encoding="utf-8"))["data"]
+    from potoverlay.spawnfix import to_image
+    poly = next(r for r in raw["regions"] if r["id"] == "mudflats")["polygon"]
+    poly = to_image("riparia", poly).astype(np.float32).reshape(-1, 1, 2)
+    inside = [p for p in spawn_index("riparia")["burrow"]
+              if cv2.pointPolygonTest(poly, (float(p[0]), float(p[1])), False) >= 0]
+    check("no burrows in Mudflats", not inside, f"{len(inside)}")
+
+
 def test_spawn_fix() -> None:
     print("spawn positions corrected per map (F10 reports)")
     from potoverlay.spawnfix import to_image
@@ -550,6 +572,7 @@ if __name__ == "__main__":
     test_hud_objectives_and_hoard()
     test_fresh_water()
     test_item_colors()
+    test_removed_spawns()
     test_spawn_fix()
     test_quest_places()
     test_underwater()

@@ -14,6 +14,7 @@ import numpy as np
 
 from . import config as C
 from .markers import assign_colors, item_color
+from .removed import drop_removed
 from .spawnfix import to_image
 
 log = logging.getLogger(__name__)
@@ -223,7 +224,7 @@ def _map_data(map_name: str) -> dict | None:
         hit = _MAP_DATA.get(path)
         if hit and hit[0] == stamp:
             return hit[1]
-        data = json.loads(path.read_text(encoding="utf-8"))["data"]
+        data = drop_removed(map_name, json.loads(path.read_text(encoding="utf-8"))["data"])
         _MAP_DATA[path] = (stamp, data)
         return data
     except (OSError, ValueError, KeyError) as e:

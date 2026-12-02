@@ -31,6 +31,7 @@ INCLUDE = [
     "data/quests/*.json",
     "data/freshwater/*.json",
     "data/item_colors.json",
+    "data/removed_spawns.json",
     "data/underwater/*.json",
     "data/maps/PUT_MAPS_HERE.txt",
 ]

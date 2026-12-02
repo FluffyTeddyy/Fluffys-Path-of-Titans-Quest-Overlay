@@ -21,6 +21,7 @@ from rapidfuzz import fuzz
 
 from potoverlay import config as C
 from potoverlay.quests import Quest, QuestDB
+from potoverlay.removed import drop_removed
 from potoverlay.spawnfix import to_image
 
 RAW = C.DATA_DIR / "potservers"
@@ -183,7 +184,7 @@ def build_map(map_name: str) -> int:
     if not map_path.exists():
         print(f"[{map_name}] not downloaded, skipping")
         return 0
-    md = MapData(json.loads(map_path.read_text(encoding="utf-8"))["data"], map_name)
+    md = MapData(drop_removed(map_name, json.loads(map_path.read_text(encoding="utf-8"))["data"]), map_name)
     built: dict[tuple, Quest] = {}
     skipped = defaultdict(int)
     # Only quests in Potservers' current list: a quest removed by a game patch may still have an
