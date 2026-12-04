@@ -28,6 +28,7 @@ INCLUDE = [
     # No config.json: yours holds your own choices (and calibrations); friends start from the
     # defaults in potoverlay/config.py and the layout for their screen is worked out on their PC.
     "requirements.txt", "README.md", "VERSION",
+    "docs/*.md",  # the full guide (the README's pictures stay on GitHub)
     "data/quests/*.json",
     "data/freshwater/*.json",
     "data/item_colors.json",
