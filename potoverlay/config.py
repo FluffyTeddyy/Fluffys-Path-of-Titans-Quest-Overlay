@@ -138,7 +138,7 @@ DEFAULTS: dict = {
 }
 
 # Where new versions of the overlay come from (GitHub releases); see tools/self_update.py.
-UPDATE_REPO = "FluffyTeddyy/Teddys-PoT-Overlay"
+UPDATE_REPO = "FluffyTeddyy/Fluffys-Path-of-Titans-Quest-Overlay"
 
 
 # Update speed presets for the tray menu: (name, minimap updates/s, in-game map updates/s, note).

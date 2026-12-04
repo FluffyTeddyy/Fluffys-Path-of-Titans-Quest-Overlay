@@ -141,6 +141,6 @@ data/potservers/     raw downloaded data
 
 ## Sharing it
 
-Everyone downloads it from GitHub: the zip on the [latest release](https://github.com/FluffyTeddyy/Teddys-PoT-Overlay/releases/latest) (about 0.6 MB: the code and quest data; `run.bat` sets up the rest on first start). To share it, send the link. Updates arrive by themselves.
+Everyone downloads it from GitHub: the zip on the [latest release](https://github.com/FluffyTeddyy/Fluffys-Path-of-Titans-Quest-Overlay/releases/latest) (about 0.6 MB: the code and quest data; `run.bat` sets up the rest on first start). To share it, send the link. Updates arrive by themselves.
 
 (For the maintainer: `python -m tools.publish_release "what changed"` bumps the version, builds the zip, pushes and creates the GitHub release.)

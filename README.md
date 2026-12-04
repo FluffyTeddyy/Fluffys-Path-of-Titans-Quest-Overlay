@@ -9,13 +9,13 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/FluffyTeddyy/Teddys-PoT-Overlay/releases/latest"><img alt="Download the latest version" src="https://img.shields.io/github/v/release/FluffyTeddyy/Teddys-PoT-Overlay?label=download&style=for-the-badge&color=d9b978"></a>
+  <a href="https://github.com/FluffyTeddyy/Fluffys-Path-of-Titans-Quest-Overlay/releases/latest"><img alt="Download the latest version" src="https://img.shields.io/github/v/release/FluffyTeddyy/Fluffys-Path-of-Titans-Quest-Overlay?label=download&style=for-the-badge&color=d9b978"></a>
   <img alt="Windows 10 and 11" src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4?style=for-the-badge">
   <img alt="Maps: Riparia, Gondwa, Panjura" src="https://img.shields.io/badge/maps-Riparia%20%7C%20Gondwa%20%7C%20Panjura-4f8a5b?style=for-the-badge">
 </p>
 
 <p align="center">
-  <a href="https://github.com/FluffyTeddyy/Teddys-PoT-Overlay/releases/latest"><b>⬇ Download</b></a> ·
+  <a href="https://github.com/FluffyTeddyy/Fluffys-Path-of-Titans-Quest-Overlay/releases/latest"><b>⬇ Download</b></a> ·
   <a href="#install-in-2-minutes">Install</a> ·
   <a href="#features">Features</a> ·
   <a href="#faq">FAQ</a> ·
@@ -75,7 +75,7 @@ Every spawn of the seven nest materials (bones, branches, kelp, mud, reeds, rock
 
 ## Install in 2 minutes
 
-1. Download **`PoT-Quest-Overlay-<version>.zip`** from the [latest release](https://github.com/FluffyTeddyy/Teddys-PoT-Overlay/releases/latest) and unzip it somewhere **outside** Documents and Desktop, e.g. `C:\Games\pot-quest-overlay` (Windows' ransomware protection can block it there).
+1. Download **`PoT-Quest-Overlay-<version>.zip`** from the [latest release](https://github.com/FluffyTeddyy/Fluffys-Path-of-Titans-Quest-Overlay/releases/latest) and unzip it somewhere **outside** Documents and Desktop, e.g. `C:\Games\pot-quest-overlay` (Windows' ransomware protection can block it there).
 2. Double-click **`run.bat`**. The first start sets everything up: it finds Python 3.12 (or offers to install it), downloads what it needs (about 150 MB) and the maps. After that it starts in a second or two.
 3. In Path of Titans, use **Windowed Fullscreen** (borderless). Play.
 
@@ -121,7 +121,7 @@ Map images, spawn points and quests come from [Potservers](https://potservers.ne
 
 ## Found a problem?
 
-[Open an issue](https://github.com/FluffyTeddyy/Teddys-PoT-Overlay/issues) with what you saw and where (map and area). The tray menu's *Open quest log* shows what it read from your quest list, which helps a lot.
+[Open an issue](https://github.com/FluffyTeddyy/Fluffys-Path-of-Titans-Quest-Overlay/issues) with what you saw and where (map and area). The tray menu's *Open quest log* shows what it read from your quest list, which helps a lot.
 
 Everything else (how it works, every setting, updating quest data, tools and tests) is in the **[full guide](docs/GUIDE.md)**.
 
