@@ -131,4 +131,6 @@ Everything else (how it works, every setting, updating quest data, tools and tes
 - **[VulnonaMAP](https://vulnona.com/game/map/)** by Coco.N: where the fresh water is.
 - Made by FluffyTeddyy, tested with friends.
 
+The overlay's code is free to use and change under the [MIT License](LICENSE). That covers the code only: the map, spawn and quest data come from Potservers and VulnonaMAP (game data and art belong to Alderon Games).
+
 *Unofficial fan tool, not affiliated with or endorsed by Alderon Games. Path of Titans, its maps and game art belong to Alderon Games.*

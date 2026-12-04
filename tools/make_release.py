@@ -27,7 +27,7 @@ INCLUDE = [
     "setup.bat", "run.bat", "calibrate.bat", "quest-editor.bat", "test-match.bat", "update-data.bat",
     # No config.json: yours holds your own choices (and calibrations); friends start from the
     # defaults in potoverlay/config.py and the layout for their screen is worked out on their PC.
-    "requirements.txt", "README.md", "VERSION",
+    "requirements.txt", "README.md", "LICENSE", "VERSION",
     "docs/*.md",  # the full guide (the README's pictures stay on GitHub)
     "data/quests/*.json",
     "data/freshwater/*.json",
