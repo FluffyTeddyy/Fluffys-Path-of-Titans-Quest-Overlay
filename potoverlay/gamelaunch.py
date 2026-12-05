@@ -15,6 +15,7 @@ import ctypes
 import logging
 import os
 import subprocess
+import sys
 import winreg
 from ctypes import wintypes
 from pathlib import Path
@@ -130,6 +131,18 @@ def game_running() -> bool:
 
 
 # ---------- the desktop shortcut ----------
+def old_style_shortcut() -> Path | None:
+    """The desktop shortcut, if it's the old kind (a minimised console running run.bat)."""
+    lnk = desktop_dir() / SHORTCUT_NAME
+    try:
+        data = lnk.read_bytes()
+    except OSError:
+        return None
+    for needle in ("cmd.exe", "run.bat"):
+        if needle.encode("utf-16-le") in data.lower() or needle.encode() in data.lower():
+            return lnk
+    return None
+
 def desktop_dir() -> Path:
     buf = ctypes.create_unicode_buffer(260)
     if ctypes.windll.shell32.SHGetFolderPathW(None, 0x10, None, 0, buf) == 0:  # CSIDL_DESKTOPDIRECTORY
@@ -137,23 +150,76 @@ def desktop_dir() -> Path:
     return Path.home() / "Desktop"
 
 
-def create_shortcut(overlay_root: Path) -> Path:
-    """Desktop shortcut that opens the launcher and the overlay together (overlay's console window
-    minimised). Uses the launcher's icon when it's found."""
-    lnk = desktop_dir() / SHORTCUT_NAME
-    run_bat = overlay_root / "run.bat"
-    icon = find_launcher()
+def shortcut_target(overlay_root: Path) -> Path:
+    from .config import EXE_NAME, FROZEN
+    if FROZEN:  # exe edition
+        return overlay_root / EXE_NAME
+    return overlay_root / ".venv" / "Scripts" / "pythonw.exe"
+
+
+def _launch_args(extra: str = "") -> str:
+    """The shortcut's arguments: the exe edition updates itself and needs none; the Python edition
+    runs tools.launch (update check, then the overlay, no console window)."""
+    from .config import FROZEN
+    return extra if FROZEN else ("-m tools.launch " + extra).strip()
+
+
+def _write_lnk(lnk: Path, overlay_root: Path, args: str, description: str, icon: Path | None) -> Path:
+    """A shortcut that runs `pythonw.exe <args>` (or PoTQuestOverlay.exe <args>) in the overlay's
+    folder (no console window)."""
     ps = (
         "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:LNK); "
-        "$s.TargetPath = $env:ComSpec; "
-        "$s.Arguments = '/c \"\"' + $env:RUNBAT + '\" --with-game\"'; "
+        "$s.TargetPath = $env:TARGET; "
+        "$s.Arguments = $env:ARGS; "
         "$s.WorkingDirectory = $env:ROOT; "
-        "$s.WindowStyle = 7; "
-        "$s.Description = 'Opens the Alderon Games Launcher and the PoT overlay together'; "
+        "$s.WindowStyle = 1; "
+        "$s.Description = $env:DESC; "
         "if ($env:ICON) { $s.IconLocation = $env:ICON + ',0' }; "
         "$s.Save()"
     )
-    env = dict(os.environ, LNK=str(lnk), RUNBAT=str(run_bat), ROOT=str(overlay_root), ICON=str(icon or ""))
+    lnk.parent.mkdir(parents=True, exist_ok=True)
+    env = dict(os.environ, LNK=str(lnk), TARGET=str(shortcut_target(overlay_root)), ROOT=str(overlay_root),
+               ARGS=args, DESC=description, ICON=str(icon or ""))
     subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps], env=env, check=True,
                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), timeout=30)
+    _refresh_icons()
     return lnk
+
+
+def _refresh_icons() -> None:
+    """Tell Explorer icons changed, so a shortcut shows its new icon straight away."""
+    try:
+        ctypes.windll.shell32.SHChangeNotify(0x08000000, 0, None, None)  # SHCNE_ASSOCCHANGED
+    except (AttributeError, OSError):
+        pass
+
+
+def overlay_icon() -> Path | None:
+    from .config import FROZEN
+    if FROZEN:  # the icon is built into the exe
+        return Path(sys.executable)
+    from .appicon import ico_path
+    p = ico_path()
+    return p if p.exists() else None
+
+
+def create_shortcut(overlay_root: Path) -> Path:
+    """Desktop shortcut that opens the Alderon launcher and the overlay together, without a console
+    window (tools.launch: update check, then the overlay). Uses the launcher's icon when found (it
+    starts the game), the overlay's otherwise."""
+    return _write_lnk(desktop_dir() / SHORTCUT_NAME, overlay_root, _launch_args("--with-game"),
+                      "Opens the Alderon Games Launcher and the PoT overlay together",
+                      find_launcher() or overlay_icon())
+
+
+START_MENU_NAME = "PoT Quest Overlay.lnk"
+
+
+def start_menu_dir() -> Path:
+    return Path(os.environ.get("APPDATA", "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs"
+
+
+def create_start_menu_shortcut(overlay_root: Path) -> Path:
+    """Start menu entry that starts the overlay on its own (no console window), with its icon."""
+    return _write_lnk(start_menu_dir() / START_MENU_NAME, overlay_root, _launch_args(),
+                      "Path of Titans Quest Overlay: quest, food and water markers on your minimap", overlay_icon())

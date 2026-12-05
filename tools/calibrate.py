@@ -21,6 +21,7 @@ from PySide6.QtCore import QPoint, QRect, Qt  # noqa: E402
 from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPixmap  # noqa: E402
 from PySide6.QtWidgets import QApplication, QMessageBox, QWidget  # noqa: E402
 
+from potoverlay import appicon  # noqa: E402
 from potoverlay import config as C  # noqa: E402
 from potoverlay.capture import ScreenGrabber  # noqa: E402
 from potoverlay.locator import imread_any  # noqa: E402
@@ -149,7 +150,9 @@ def main() -> int:
     args = ap.parse_args()
 
     # Qt first: it sets the DPI awareness, which Windows allows only once (mss would set it too).
+    appicon.set_app_id()
     app = QApplication(sys.argv)
+    appicon.apply(app)
     cfg = C.load_config()
     if args.monitor:
         cfg["monitor"] = args.monitor

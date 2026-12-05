@@ -3,9 +3,14 @@ from __future__ import annotations
 
 import copy
 import json
+import sys
 from pathlib import Path  # noqa: F401 (used by GAME_SETTINGS too)
 
-ROOT = Path(__file__).resolve().parent.parent
+# The exe edition (PoTQuestOverlay.exe, built by tools/build_exe.py) keeps config.json, VERSION and
+# data/ next to the exe, never inside its _internal folder; the Python edition in the project folder.
+FROZEN = bool(getattr(sys, "frozen", False))
+EXE_NAME = "PoTQuestOverlay.exe"
+ROOT = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent.parent
 CONFIG_PATH = ROOT / "config.json"
 DATA_DIR = ROOT / "data"
 MAPS_DIR = DATA_DIR / "maps"
@@ -122,6 +127,8 @@ DEFAULTS: dict = {
     # are, e.g. you clicked a window on another screen and went back to the game with a controller
     # (which doesn't give the game the focus back). Tray: "Stay on when I click another window".
     "stay_when_game_visible": True,
+    # Show the control panel each time the overlay starts (it lives in the tray: click its icon).
+    "open_panel_at_start": True,
     "game_window_titles": ["path of titans", "pathoftitans"],
     # Global hotkey that shows/hides the overlay. Examples: "F8", "ctrl+shift+o".
     "toggle_hotkey": "F8",
@@ -133,12 +140,20 @@ DEFAULTS: dict = {
     # ...and if so, download it right away in the background (the overlay keeps working and switches
     # to the new quests when it's done). False: just show a notification to click instead.
     "auto_update_data": True,
-    # run.bat installs a newer version of the overlay itself from GitHub before starting.
+    # Install a newer version of the overlay from GitHub when it starts (run.bat or the exe).
     "check_for_app_updates": True,
 }
 
 # Where new versions of the overlay come from (GitHub releases); see tools/self_update.py.
 UPDATE_REPO = "FluffyTeddyy/Fluffys-Path-of-Titans-Quest-Overlay"
+
+
+def module_command(module: str, *args: str) -> tuple[str, list[str]]:
+    """(program, arguments) that run one of the overlay's tools (tools.calibrate...) as its own
+    process: `python -m <module>`, or in the exe edition `PoTQuestOverlay.exe --run <module>`."""
+    if FROZEN:
+        return sys.executable, ["--run", module, *args]
+    return sys.executable, ["-u", "-m", module, *args]
 
 
 # Update speed presets for the tray menu: (name, minimap updates/s, in-game map updates/s, note).

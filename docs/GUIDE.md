@@ -1,6 +1,6 @@
 # Path of Titans Quest Overlay: full guide
 
-Everything about how the overlay works, every tray menu option and setting, and the tools for maintaining it. New here? Start with the [README](../README.md).
+Everything about how the overlay works, every control panel option and setting, and the tools for maintaining it. New here? Start with the [README](../README.md).
 
 ## How it works
 
@@ -17,9 +17,16 @@ It only reads pixels from the screen. It never touches game files or memory. The
 
 ## Updates (automatic)
 
-The overlay updates itself: each time `run.bat` starts, it asks GitHub (one quick request) whether a newer version is out, and if so downloads and installs it before starting, then shows what changed. Your own files are never touched: `config.json`, the `.venv`, map images, downloaded data, the quest log, your fish buff values and quests you made in the quest editor. Offline? It just starts the version you have. Turn it off with `"check_for_app_updates": false` in config.json.
+The overlay updates itself: each time it starts (`PoTQuestOverlay.exe`, `run.bat` or the shortcuts), it asks GitHub (one quick request) whether a newer version is out, and if so downloads and installs it before starting, then shows what changed in a notification and on the control panel's Log page. The exe edition shows a progress window while it downloads the new version (*Skip for now* starts the version you have), then restarts itself. It downloads only what changed, usually a few MB: each release lists every file with its fingerprint, and the overlay compares that with its own files. Qt, OpenCV and the other libraries (most of the 190 MB) rarely change, so they're kept. If anything doesn't add up, it downloads the full version (about 70 MB) instead. Your own files are never touched: `config.json`, the `.venv`, map images, downloaded data, the quest log, your fish buff values and quests you made in the quest editor. Offline? It just starts the version you have. Turn it off with `"check_for_app_updates": false` in config.json.
 
-## Setup
+## Two editions
+
+Each release has two zips with the same code and the same features:
+
+- **`...-Windows.zip`, the exe edition:** `PoTQuestOverlay.exe` with everything it needs in its `_internal` folder (about 190 MB unpacked). Nothing to install; the first start downloads the map images. Calibration, the quest editor and the quest data update are in the control panel. `config.json`, `data\` and the log are next to the exe.
+- **`...-Python.zip`, the Python edition:** the source code. `run.bat` sets up Python 3.12 and the packages in `.venv` on the first start (below). The `.bat` files are here too.
+
+## Setup (Python edition)
 
 `setup.bat` does everything (and `run.bat` calls it automatically when something is missing). To rebuild the quest data from scratch instead of using the included files:
 
@@ -29,38 +36,49 @@ The overlay updates itself: each time `run.bat` starts, it asks GitHub (one quic
 
 1. **Game settings:** use **Windowed Fullscreen / Borderless**. Exclusive fullscreen draws over every overlay.
 2. **Screen positions** are worked out automatically for any resolution (see Quick start). Only if markers look off, run `calibrate.bat`, switch to the game within 5 seconds, and drag a box around the minimap (Enter), then around the quest list (Enter).
-3. **Play:** run `run.bat`. The app sits in the system tray; right-click the icon for options. The map is detected automatically.
+3. **Play:** run `run.bat`. The app sits in the system tray; click its icon for the control panel. The map is detected automatically.
 
 ## Start it together with the game
 
-Tray menu → **Make desktop shortcut: Path of Titans + Overlay**. That shortcut opens the Alderon Games Launcher and the overlay together; click Play as usual. (The launcher has to start the game itself: it signs you in each time, so the game can't be started directly.) Until the game is running the overlay doesn't look at your screen at all, it only checks every 3 seconds whether the game's process exists; then it starts tracking, and it closes when you quit the game. The launcher is found wherever it's installed (its Windows uninstall entry or its `alderon-games://` link), and the shortcut gets its icon. Plain `run.bat` still works as before.
+Control panel → Settings → **Desktop shortcut**. That shortcut opens the Alderon Games Launcher and the overlay together; click Play as usual. (The launcher has to start the game itself: it signs you in each time, so the game can't be started directly.) Until the game is running the overlay doesn't look at your screen at all, it only checks every 3 seconds whether the game's process exists; then it starts tracking, and it closes when you quit the game. The launcher is found wherever it's installed (its Windows uninstall entry or its `alderon-games://` link), and the shortcut gets its icon. No console window opens: the shortcut starts `tools.launch` with Python's windowless `pythonw.exe` (the update check, then the overlay). A shortcut made by an older version is updated to this by itself the next time the overlay starts. Plain `run.bat` works too: it shows a console for the update check only, then closes.
 
-## Tray menu
+## Log
 
-| Item | What it does |
-|---|---|
-| Show overlay (F8) | Show/hide markers. F8 works in game too (change `toggle_hotkey` in config.json) |
-| Refresh quests and map now (F9) | If the minimap doesn't match the current map (you changed server), looks for it on the other maps for 15 s. Also rebuilds the quest list from what's on screen right now: 3 captures a moment apart, each read 3 ways; a quest counts if it's in at least 2 of the 3 captures. Brings back a quest that went missing and removes ones you've finished. "quests refreshed: N found" shows under the minimap. Change with `refresh_hotkey` |
-| Open quest log | `data\quest_log.txt`: when quests were added or dropped, with what was read just before. Useful to see why one went missing |
-| Markers on the in-game map too | Put quest markers on the big map when it's open |
-| Nesting mode: show nest materials | Off by default. On: every spawn of the game's seven nest building materials (bones, branches, kelp, mud, reeds, rocks, roots), each in its item colour with its own shape (bones ▲, branches ■, rocks ◆, mud ●, roots/reeds/kelp leaf), on the minimap and the big map, with a legend line each. The "Hoard: Nesting Materials" event, and the "Finish Nest Construction" quest while it's in your quest list, show the same items without the toggle |
-| Hide underwater items (my dinosaur can't dive) | Off by default. On: quest and Hoard items more than 2.5 m below the water's surface aren't shown (starfish and anemones on the seabed, sponges at the bottom of a lake...). Items floating on the surface or in the shallows still are. Worked out from Potservers' spawn heights (`python -m tools.build_underwater`) |
-| In-game map: every spawn of items I still need | Off (default): the big map shows the same as the minimap, the quest area's spawns plus those near you. On: every spawn of those items anywhere on the map, for planning a route (common items like reeds can mean a lot of dots) |
-| Show all quests | Ignore the quest list and show every quest's points on the minimap |
-| Map | Auto-detect on/off, or pick Riparia, Gondwa or Panjura by hand |
-| Food > Fresh water | Lakes, ponds and rivers you can drink from as translucent blue areas, on the minimap and the in-game map. Built in (`data\freshwater\`), nothing is worked out on your PC. Outlines are traced from the map image; water joined to the sea never counts (so Riparia's big delta isn't marked). [VulnonaMAP](https://vulnona.com/game/map/) (by Coco.N) guides which inland water is drinking water and where the small ponds and streams are |
-| Food | Show where food is, on the minimap and the in-game map, independent of quests. Groups: Fish (fish, diseased fish, krill feeding areas), Shellfish, Meat (carrion, critter burrows), Insects, Fruits & berries, Nuts & seeds, Mushrooms (edible ones), Plants & herbs. Each group has an "All …" switch and one per item; each group has its own marker shape (fish shape for fish, triangles for meat, squares for insects…). "Hide all food" turns everything off |
-| Fish buffs | Tick a fish and a reminder of its buff shows left of the minimap (and in the in-game map's legend), e.g. "Pike - Stamina recovery up". Covers Pike, Tuna, Catfish, Trout, Kelp Shark, Arapaima, River Stingray, Manta Ray, Basilemys and Green Turtle (from pathoftitans.wiki). Only Arapaima's numbers are known there (+20%, 2 min); *Edit buff values...* opens `data\fish_buffs.json` to fill in the rest (e.g. `"amount": "+20%"`), then *Reload config and quests* |
-| Update speed | How often markers update: Power saver (5/6 per second), Balanced (10/12, default), Smooth (20/15), Fastest (30/20). First number is the minimap, second the in-game map. *Set your own in config.json* opens the file: change `tracking_fps` and `map_screen_fps`, save, then *Reload config and quests* |
-| Show last quest panel text | What OCR read, and which quests it matched |
-| Quest editor | Browse quests, or add your own markers |
-| Calibrate | Re-mark minimap and quest list positions |
+The overlay's messages (updates, map found, quests read, problems) are on the control panel's **Log** page, live, and saved to `data\overlay.log` (1 MB at most, plus one older file). *Copy all* puts them on the clipboard for a problem report. If the overlay ever fails to start, a message box shows the last lines; a hard crash also leaves its details in `data\overlay-crash.log`.
+
+## Control panel
+
+Click the overlay's icon in the system tray (bottom right) to open it; it opens by itself the first time. Closing it keeps the overlay running. Right-clicking the icon gives a short menu: *Open control panel*, *Show markers* (F8), *Refresh quests and map now* (F9) and *Quit*.
+
+The **Home** page shows what the overlay is doing right now (tracking you, looking for the minimap, waiting for the game...), your active quests with their marker colours, a few quick switches and the quest data's date.
+
+| Option | Where | What it does |
+|---|---|---|
+| Show markers (F8) | Home, tray | Show/hide markers. F8 works in game too (change `toggle_hotkey` in config.json) |
+| Refresh quests and map (F9) | Home, tray | If the minimap doesn't match the current map (you changed server), looks for it on the other maps for 15 s. Also rebuilds the quest list from what's on screen right now: 3 captures a moment apart, each read 3 ways; a quest counts if it's in at least 2 of the 3 captures. Brings back a quest that went missing and removes ones you've finished. "quests refreshed: N found" shows under the minimap. Change with `refresh_hotkey` |
+| Open quest log | Quests | `data\quest_log.txt`: when quests were added or dropped, with what was read just before. Useful to see why one went missing |
+| On the in-game map too | Home, Settings | Put quest markers on the big map when it's open |
+| Nesting mode | Home, Quests | Off by default. On: every spawn of the game's seven nest building materials (bones, branches, kelp, mud, reeds, rocks, roots), each in its item colour with its own shape (bones ▲, branches ■, rocks ◆, mud ●, roots/reeds/kelp leaf), on the minimap and the big map, with a legend line each. The "Hoard: Nesting Materials" event, and the "Finish Nest Construction" quest while it's in your quest list, show the same items without the toggle |
+| Hide underwater items | Quests | Off by default. On: quest and Hoard items more than 2.5 m below the water's surface aren't shown (starfish and anemones on the seabed, sponges at the bottom of a lake...). Items floating on the surface or in the shallows still are. Worked out from Potservers' spawn heights (`python -m tools.build_underwater`) |
+| In-game map: every spawn of items I still need | Quests | Off (default): the big map shows the same as the minimap, the quest area's spawns plus those near you. On: every spawn of those items anywhere on the map, for planning a route (common items like reeds can mean a lot of dots) |
+| Show all quests | Quests | Ignore the quest list and show every quest's points on the minimap |
+| Detect the map automatically, or pick one | Map | Auto-detect on/off, or pick Riparia, Gondwa or Panjura by hand |
+| Fresh water | Home, Food & water | Lakes, ponds and rivers you can drink from as translucent blue areas, on the minimap and the in-game map. Built in (`data\freshwater\`), nothing is worked out on your PC. Outlines are traced from the map image; water joined to the sea never counts (so Riparia's big delta isn't marked). [VulnonaMAP](https://vulnona.com/game/map/) (by Coco.N) guides which inland water is drinking water and where the small ponds and streams are |
+| Food | Food & water | Show where food is, on the minimap and the in-game map, independent of quests. Groups: Fish (fish, diseased fish, krill feeding areas), Shellfish, Meat (carrion, critter burrows), Insects, Fruits & berries, Nuts & seeds, Mushrooms (edible ones), Plants & herbs. Each group has a switch for all of it and a chip per item (items not on the current map are greyed out); each group has its own marker shape (fish shape for fish, triangles for meat, squares for insects…). "Hide all food" turns everything off |
+| Fish buffs | Fish buffs | Tick a fish and a reminder of its buff shows left of the minimap (and in the in-game map's legend), e.g. "Pike - Stamina recovery up". Covers Pike, Tuna, Catfish, Trout, Kelp Shark, Arapaima, River Stingray, Manta Ray, Basilemys and Green Turtle (from pathoftitans.wiki). Only Arapaima's numbers are known there (+20%, 2 min); *Edit buff values...* opens `data\fish_buffs.json` to fill in the rest (e.g. `"amount": "+20%"`), then Settings → *Reload* |
+| Update speed | Settings | How often markers update: Power saver (5/6 per second), Balanced (10/12, default), Smooth (20/15), Fastest (30/20). First number is the minimap, second the in-game map. For other values, Settings → *config.json: Edit*: change `tracking_fps` and `map_screen_fps`, save, then *Reload* |
+| What did it read? | Home, Quests | What OCR read, and which quests it matched |
+| Quest editor | Quests | Browse quests, or add your own markers |
+| Calibrate | Settings | Re-mark minimap and quest list positions |
+| Start menu shortcut | Settings | Adds *PoT Quest Overlay* to the Start menu, with the overlay's icon: starts it on its own, without a console window (right-click it there to pin it to Start or the taskbar) |
+| Open this panel when the overlay starts | Settings | On by default. Started with the desktop shortcut, the panel shows "Waiting for Path of Titans" and minimises itself when the game starts |
+| Log | Log | What the overlay is doing, live (see [Log](#log)) |
 
 ## Updating the data (after a game patch)
 
-Potservers updates its quest data a while after each game patch. **The overlay takes care of it by itself:** each time it starts it checks Potservers (one small request, under a second, in the background), and if newer data is out it downloads it **in the background while you keep playing**. A tray notification says so, progress shows in the tray menu, and the overlay switches to the new quests by itself when it's done. If you quit halfway, the next start continues where it stopped.
+Potservers updates its quest data a while after each game patch. **The overlay takes care of it by itself:** each time it starts it checks Potservers (one small request, under a second, in the background), and if newer data is out it downloads it **in the background while you keep playing**. A notification says so, progress shows on the control panel's Home page, and the overlay switches to the new quests by itself when it's done. If you quit halfway, the next start continues where it stopped.
 
-Settings in config.json: `auto_update_data: false` only shows a notification to click instead; `check_for_data_updates: false` turns the check off completely. *Update quest data* in the tray menu runs it by hand.
+Settings in config.json: `auto_update_data: false` only shows a notification to click instead; `check_for_data_updates: false` turns the check off completely. *Update now* on the control panel's Home page runs it by hand.
 
 The update itself is **`update-data.bat`** (about 15 minutes: every quest is re-downloaded, slowly, to respect the site's limits). It:
 
@@ -69,7 +87,7 @@ The update itself is **`update-data.bat`** (about 15 minutes: every quest is re-
 - downloads map images only if they changed,
 - continues where it stopped if it gets interrupted (just run it again).
 
-Afterwards pick *Reload config and quests* in the tray menu (or restart the overlay). Quests you made yourself in the quest editor are kept; edits to imported quests are replaced. Every PC updates its own quest data this way, so there's nothing to send around.
+Afterwards click *Reload* in the control panel's Settings (or restart the overlay). Quests you made yourself in the quest editor are kept; edits to imported quests are replaced. Every PC updates its own quest data this way, so there's nothing to send around.
 
 The same from a terminal:
 
@@ -88,7 +106,7 @@ All settings are listed with comments in [potoverlay/config.py](../potoverlay/co
 - `auto_detect_map`, `map_search_after_s`: automatic map switching. The other maps are only searched at start (until the minimap is found) and after F9, so menus and loading screens don't load them.
 - `cpu_threads`: CPU threads for matching (default 2, so the game keeps its CPU).
 - `map_screen_mode`, `map_screen_fps`, `map_screen_min_inliers`: in-game map markers. Raise `map_screen_min_inliers` if something other than the map ever triggers them.
-- `only_when_game_focused`: markers hide when you alt-tab. With `stay_when_game_visible` (on by default; tray: *Stay on when I click another window*) they stay while the game is still the window you see where the minimap and quest list are, e.g. after clicking a window on another screen and going back to the game with a controller.
+- `only_when_game_focused`: markers hide when you alt-tab. With `stay_when_game_visible` (on by default; control panel: Settings → *Stay on when I click another window*) they stay while the game is still the window you see where the minimap and quest list are, e.g. after clicking a window on another screen and going back to the game with a controller.
 
 ## Tools and tests
 
@@ -104,11 +122,13 @@ All settings are listed with comments in [potoverlay/config.py](../potoverlay/co
 | `python -m tests.test_e2e` | Shows a fake minimap + quest list for a few seconds and runs the whole app against them |
 | `python -m tests.test_mapview` | In-game map detection on simulated map screens; gameplay screenshots must not trigger it |
 | `python -m tests.test_modes` | Minimap → map screen → minimap switching, with scripted frames |
-| `python -m tests.test_speed_menu` | Tray *Update speed* presets and custom values from config.json |
+| `python -m tests.test_speed_menu` | Control panel *Update speed* presets and custom values from config.json |
+| `python -m tests.test_exe_update` | The exe edition: telling the release's files apart, its updater (small update or full download, unpack, swap, roll back, keep your files), exe-mode tools and shortcuts, local-only files kept out of the build |
+| `python -m tests.test_launch` | Starting without a console: the launcher, its log and error message, the desktop shortcut, run.bat |
 | `python -m tests.test_focus` | The overlay stays on while the game is in view but another window has the focus |
 | `python -m tests.test_refresh` | F9 quest refresh, the quest log, and that F9 can be registered |
 | `python -m tests.test_layers` | Food layers: data (fish spawns are on water), placement, the Food menu, no needless repaints |
-| `python -m tests.test_update_flow` | Tray "Update quest data": runs in the background, shows progress, overlay keeps working, reloads by itself |
+| `python -m tests.test_update_flow` | "Update quest data": runs in the background, shows progress, overlay keeps working, reloads by itself |
 | `python -m tests.test_update_check` | The startup check for newer quest data (faked answers: newer, same, offline) |
 | `python -m tests.test_updater` | The data updater against a fake Potservers: removed/new quests, unchanged images, resuming |
 | `python -m tests.test_live_reads` | Quest tracking on 127 real, noisy OCR reads from a play session (stable list, right titles, F9) |
@@ -120,6 +140,8 @@ All settings are listed with comments in [potoverlay/config.py](../potoverlay/co
 ```
 potoverlay/          the app
   app.py             tray, worker threads, picking the nearest quest variant
+  panel.py           the control panel window
+  applog.py          the log (data/overlay.log, the Log page)
   locator.py         minimap -> full map matching
   mapdetect.py       automatic map switching
   mapview.py         recognising the in-game map screen
@@ -127,7 +149,9 @@ potoverlay/          the app
   quests.py          quest catalog, parsing the quest list, matching
   markers.py         dot/ring/arrow placement
   overlay.py         the transparent window
-tools/               fetch_potservers, build_quests, calibrate, quest_editor, test_locator
+  exe_update.py      the exe edition's updater
+tools/               fetch_potservers, build_quests, calibrate, quest_editor, test_locator, build_exe
+packaging/           exe_entry.py: what PoTQuestOverlay.exe runs (the overlay, --run <tool>, --selftest)
 tests/               checks that run without the game
 data/maps/           full map images (4096 px)
 data/quests/         quest catalogs per map (full-map pixel coordinates)
@@ -141,6 +165,6 @@ data/potservers/     raw downloaded data
 
 ## Sharing it
 
-Everyone downloads it from GitHub: the zip on the [latest release](https://github.com/FluffyTeddyy/Fluffys-Path-of-Titans-Quest-Overlay/releases/latest) (about 0.6 MB: the code and quest data; `run.bat` sets up the rest on first start). To share it, send the link. Updates arrive by themselves.
+Everyone downloads it from GitHub: the [latest release](https://github.com/FluffyTeddyy/Fluffys-Path-of-Titans-Quest-Overlay/releases/latest) has the exe edition (`-Windows.zip`, about 70 MB) and the Python edition (`-Python.zip`, about 0.6 MB: the code and quest data; `run.bat` sets up the rest on first start). To share it, send the link. Updates arrive by themselves.
 
-(For the maintainer: `python -m tools.publish_release "what changed"` bumps the version, builds the zip, pushes and creates the GitHub release.)
+(For the maintainer: `.venv\Scripts\python -m tools.publish_release "what changed"` bumps the version, builds both zips, pushes and creates the GitHub release; the Python zip is uploaded first, because updaters from before 1.2.0 take a release's first zip. `.venv\Scripts\python -m tools.build_exe` builds just the exe edition into `dist\`: PyInstaller, then the unused Qt/OpenCV parts removed, then the exe's `--selftest` (Qt image formats, map matching, Windows OCR), then the full zip plus the small update files (`-Windows-update.zip`: the exe, the data and whatever changed in `_internal` since the latest release; `-Windows-files.json`: every file's size and SHA-256). Players never need to pick those two: the release page shows them, but the overlay uses them by itself. It stops if a local-only file from `.git\info\exclude` got into the exe.)

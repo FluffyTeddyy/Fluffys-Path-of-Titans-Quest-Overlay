@@ -13,6 +13,9 @@ data/vulnona/
 config.json
 data/quest_log.txt
 data/map_timing.log
+data/overlay.log*
+data/overlay-crash.log
+data/update_notes.json
 data/fish_buffs.json
 data/reports/
 data/calibration.png
@@ -22,3 +25,4 @@ data/map_probe_*
 
 # Test screenshots and OCR reads show your game, chat and other players' names
 tests/fixtures/
+build/

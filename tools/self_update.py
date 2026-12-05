@@ -28,14 +28,16 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+# The exe edition keeps its files next to PoTQuestOverlay.exe (see potoverlay/config.py).
+ROOT = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent.parent
 VERSION_FILE = ROOT / "VERSION"
 MANIFEST = ROOT / "MANIFEST.txt"   # the files the installed version shipped (written by make_release)
 HEADERS = {"User-Agent": "pot-quest-overlay-updater", "Accept": "application/vnd.github+json"}
 TIMEOUT = 6
 # Never overwritten or removed by an update, even if a release happened to contain them.
 KEEP = ("config.json", ".venv/", ".cache/", "data/maps/", "data/potservers/", "data/vulnona/",
-        "data/quest_log.txt", "data/fish_buffs.json", "dist/")
+        "data/quest_log.txt", "data/fish_buffs.json", "data/overlay.log", "data/overlay-crash.log",
+        "data/update_notes.json", "dist/")
 
 
 def repo() -> str:
@@ -68,15 +70,40 @@ def enabled() -> bool:
         return True
 
 
+# A release carries two zips: this Python edition (tools/make_release.py, "...-Python.zip") and the
+# exe edition (tools/build_exe.py, "...-Windows.zip", installed by potoverlay/exe_update.py).
+# Updaters from before 1.2.0 install the release's FIRST .zip, so the Python zip is uploaded first.
+EXE_ZIP_SUFFIX = "-windows.zip"
+# The exe edition's small update: only the files that change from version to version (the exe and
+# the data, not Qt/OpenCV), and the list of every file with its fingerprint to decide if it's enough.
+PATCH_ZIP_SUFFIX = "-windows-update.zip"
+FILES_SUFFIX = "-windows-files.json"
+
+
 def latest(repo_name: str) -> dict | None:
-    """The newest published release: {"version", "zip_url", "notes"}, or None."""
+    """The newest published release: {"version", "zip_url" (Python edition), "exe_zip_url",
+    "exe_zip_size", "patch_zip_url", "patch_zip_size", "files_url", "notes"}, or None.
+    A url is "" when the release lacks that file."""
     url = f"https://api.github.com/repos/{repo_name}/releases/latest"
     with urllib.request.urlopen(urllib.request.Request(url, headers=HEADERS), timeout=TIMEOUT) as r:
         rel = json.loads(r.read().decode("utf-8"))
-    assets = [a for a in rel.get("assets", []) if a.get("name", "").lower().endswith(".zip")]
-    if not assets:
+    assets = rel.get("assets", [])
+    zips = [a for a in assets if a.get("name", "").lower().endswith(".zip")]
+    if not zips:
         return None
-    return {"version": rel.get("tag_name", ""), "zip_url": assets[0]["browser_download_url"],
+
+    def ending(suffix: str) -> dict:
+        found = [a for a in assets if a.get("name", "").lower().endswith(suffix)]
+        return found[0] if found else {}
+    exe, patch, files = ending(EXE_ZIP_SUFFIX), ending(PATCH_ZIP_SUFFIX), ending(FILES_SUFFIX)
+    src = [a for a in zips if a is not exe and a is not patch]
+    return {"version": rel.get("tag_name", ""),
+            "zip_url": src[0]["browser_download_url"] if src else "",
+            "exe_zip_url": exe.get("browser_download_url", ""),
+            "exe_zip_size": int(exe.get("size") or 0),
+            "patch_zip_url": patch.get("browser_download_url", ""),
+            "patch_zip_size": int(patch.get("size") or 0),
+            "files_url": files.get("browser_download_url", ""),
             "notes": (rel.get("body") or "").strip()}
 
 
@@ -104,6 +131,30 @@ def _add_quests(path: Path, mine: list[dict]) -> None:
     path.write_text(json.dumps(data, indent=1) + "\n", encoding="utf-8")
 
 
+def apply_files(src: Path, root: Path, skip: tuple[str, ...] = ()) -> None:
+    """Copies an unpacked release (src) over the installed one (root): every file but the KEEP ones
+    (your settings, downloads, logs) and `skip`; quests you made in the quest editor are kept in the
+    new quest files; files the old version shipped (its MANIFEST.txt) that the new one dropped go."""
+    def left_alone(rel: str) -> bool:
+        return _kept(rel) or any(rel == s or rel.startswith(s) for s in skip)
+
+    new_files = [p.relative_to(src).as_posix() for p in src.rglob("*") if p.is_file()]
+    manifest = root / MANIFEST.name
+    old_files = manifest.read_text(encoding="utf-8").split() if manifest.exists() else []
+    for rel in new_files:
+        if left_alone(rel):
+            continue
+        dst = root / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        mine = _own_quests(dst) if rel.startswith("data/quests/") else []
+        shutil.copy2(src / rel, dst)
+        if mine:
+            _add_quests(dst, mine)
+    for rel in set(old_files) - set(new_files):  # shipped before, gone now
+        if not left_alone(rel) and (root / rel).is_file():
+            (root / rel).unlink()
+
+
 def install(zip_url: str, version: str) -> None:
     work = Path(tempfile.mkdtemp(prefix="potoverlay_update_"))
     try:
@@ -121,25 +172,15 @@ def install(zip_url: str, version: str) -> None:
         if not (src / "potoverlay" / "app.py").exists() or not (src / "VERSION").exists():
             raise ValueError("the release zip doesn't look like this overlay")
 
-        new_files = [p.relative_to(src).as_posix() for p in src.rglob("*") if p.is_file()]
-        old_files = MANIFEST.read_text(encoding="utf-8").split() if MANIFEST.exists() else []
         req_before = _sha(ROOT / "requirements.txt")
-        for rel in new_files:
-            if _kept(rel):
-                continue
-            dst = ROOT / rel
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            mine = _own_quests(dst) if rel.startswith("data/quests/") else []
-            shutil.copy2(src / rel, dst)
-            if mine:
-                _add_quests(dst, mine)
-        for rel in set(old_files) - set(new_files):  # shipped before, gone now
-            if not _kept(rel) and (ROOT / rel).is_file():
-                (ROOT / rel).unlink()
+        apply_files(src, ROOT)
         if _sha(ROOT / "requirements.txt") != req_before:
             print("Updating Python packages...", flush=True)
-            subprocess.run([sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "-q",
-                            "--no-cache-dir", "-r", str(ROOT / "requirements.txt")], check=False)
+            r = subprocess.run([sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "-q",
+                                "--no-cache-dir", "-r", str(ROOT / "requirements.txt")], check=False,
+                               capture_output=True, text=True)  # no console when run windowless
+            if (r.stdout or r.stderr).strip():
+                print((r.stdout + r.stderr).strip(), flush=True)
         print(f"Updated to {version}.", flush=True)
     finally:
         shutil.rmtree(work, ignore_errors=True)
@@ -175,7 +216,7 @@ def update(check_only: bool) -> int:
     except (urllib.error.URLError, OSError, ValueError) as e:
         print(f"(Couldn't check for overlay updates: {getattr(e, 'reason', e)}. Starting as is.)", flush=True)
         return 0
-    if not rel or parse(rel["version"]) <= parse(mine):
+    if not rel or not rel["zip_url"] or parse(rel["version"]) <= parse(mine):
         print(f"Overlay {mine} is up to date.", flush=True)
         return 0
     print(f"A new version of the overlay is out: {rel['version']} (you have {mine}).", flush=True)
@@ -186,6 +227,11 @@ def update(check_only: bool) -> int:
     try:
         print("Downloading and installing it...", flush=True)
         install(rel["zip_url"], rel["version"])
+        try:  # the overlay shows these once ("Updated to ..."), as there may be no console to read them
+            (ROOT / "data" / "update_notes.json").write_text(
+                json.dumps({"version": rel["version"], "notes": rel["notes"] or ""}), encoding="utf-8")
+        except OSError:
+            pass
     except Exception as e:  # never stop the overlay from starting
         print(f"Update failed ({e}). Starting the current version; it will try again next time.", flush=True)
     return 0

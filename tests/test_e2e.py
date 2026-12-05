@@ -66,6 +66,7 @@ def main() -> int:
                # never touch the network (a temporary, unstamped quest folder would look outdated
                # and start a real data update)
                refresh_hotkey="", check_for_data_updates=False,
+               panel_seen=True,  # no control panel popping up over the fake minimap
                # like a calibration for this screen size, so it wins over the built-in layout
                layouts={f"{mon['width']}x{mon['height']}": {"minimap": mm, "quest_panel": qp}})
     C.save_config(cfg)

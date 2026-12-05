@@ -56,6 +56,7 @@ def run(app_cls, qapp, outcome: str, trigger: str = "menu", auto: bool = True) -
     C.QUESTS_DIR = tmp / "quests"
 
     app = app_cls(qapp)
+    app.open_panel()  # progress shows on its Home page
     notes: list[tuple[str, str]] = []
     app._notify = lambda title, text, is_update=False: notes.append((title, text))
     app.UPDATE_ARGS = [str(fake), str(tmp / "quests" / "riparia.json"), outcome]
@@ -71,13 +72,15 @@ def run(app_cls, qapp, outcome: str, trigger: str = "menu", auto: bool = True) -
         qapp.processEvents()
         if app._update_proc is None:
             break  # finished (and possibly reloaded) during that processEvents
-        menu_texts.add(app.act_update.text())
+        menu_texts.add((app.act_update.text() if app.act_update else "") + " | " + app.panel.data_text.text())
         tracker_alive &= tracker_before.isRunning()
         time.sleep(0.05)
     for _ in range(20):
         qapp.processEvents()
         time.sleep(0.02)
-    result = (notes, menu_texts, tracker_alive, app.act_update.text(), app.tracker is not tracker_before)
+    app.panel.sync_live()
+    final = f"{app.panel.data_btn.text()} ({'enabled' if app.panel.data_btn.isEnabled() else 'disabled'})"
+    result = (notes, menu_texts, tracker_alive, final, app.tracker is not tracker_before)
     app.shutdown()
     return result
 
@@ -97,13 +100,14 @@ def main() -> int:
     titles = [t for t, _ in notes]
     check("says it runs in the background and you can keep playing",
           any("background" in t.lower() and "keep playing" in x.lower() for t, x in notes), str(titles))
-    check("progress shown in the tray menu", any("5/10 quests" in m and "keep playing" in m for m in menus),
+    check("progress shown in the tray menu and the panel", any("5/10 quests" in m and "keep playing" in m.lower()
+                                                               and m.count("5/10") == 2 for m in menus),
           str(sorted(menus)))
     check("overlay kept working during the update", alive)
     check("reloaded by itself when done", reloaded)
     done = [x for t, x in notes if t == "Quest data updated"]
     check("finish message says what changed", bool(done) and "1 new" in done[0], str(done))
-    check("menu back to normal afterwards", final_menu.startswith("Update quest data"), final_menu)
+    check("panel back to normal afterwards", final_menu == "Update now (enabled)", final_menu)
 
     print("launch finds newer data -> updates by itself")
     notes, menus, alive, final_menu, reloaded = run(App, qapp, "ok", trigger="launch")
@@ -123,7 +127,7 @@ def main() -> int:
     check("failure explained, nothing broken", bool(stopped) and "still uses the current" in stopped[0]
           and "giving up" in stopped[0], str(stopped)[:160])
     check("no reload after a failed update", not reloaded)
-    check("can try again from the menu", final_menu.startswith("Update quest data"), final_menu)
+    check("can try again from the panel", final_menu == "Update now (enabled)", final_menu)
     print("\nALL PASSED" if failures == 0 else f"\n{failures} FAILED")
     return 1 if failures else 0
 

@@ -1,0 +1,421 @@
+"""Updates for the exe edition (PoTQuestOverlay.exe). The Python edition updates with
+tools/self_update.py, which run.bat and tools/launch.py start.
+
+On start the exe asks GitHub for the latest release (one request, about a second; skipped quietly
+when offline or with "check_for_app_updates": false in config.json). When a newer release has the
+exe zip, the new version is put together in _update/ next to the exe, from one of two downloads:
+
+- the small update zip (usually ~4 MB): when every file this install lacks is in it. The release's
+  file list (...-Windows-files.json) has each file's size and SHA-256; files this install already
+  has (Qt, OpenCV... in _internal) are copied from here, and every file is checked against the list.
+- the full exe zip (~70 MB) otherwise, or if anything about the small one doesn't add up.
+
+Then the NEW exe is started as
+
+    _update/<folder>/PoTQuestOverlay.exe --finish-update <path of the running exe> <its process id> [args]
+
+while the running one quits. The new exe waits for the old one to close, moves the old
+PoTQuestOverlay.exe, _internal and VERSION aside (*.old), copies its own in, then copies the release's
+other files (quest data, README...) like the Python edition's updater does: config.json, your
+downloads, logs and quests you made in the quest editor stay. Then it starts the updated overlay
+(with the same args, e.g. --with-game), which deletes _update and the *.old copies. If copying the
+program fails, the old files are put back.
+
+Keep the --finish-update arguments as they are: an installed exe hands them to the next version.
+"""
+from __future__ import annotations
+
+import ctypes
+import hashlib
+import json
+import logging
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+import zipfile
+from pathlib import Path
+
+from . import config as C
+
+log = logging.getLogger(__name__)
+
+EXE_NAME = C.EXE_NAME
+REPLACED = ("_internal", "VERSION")  # besides the exe itself
+UPDATE_DIR = "_update"
+FINISH_FLAG = "--finish-update"
+NOTES = "update_notes.json"  # what the release brought; shown once the new version runs
+
+
+# ---------- in the running app ----------
+def app_dir() -> Path:
+    return Path(sys.executable).resolve().parent
+
+
+def check(local_version: str) -> dict | None:
+    """The newer release if there is one with an exe zip, else None (also when offline)."""
+    from tools import self_update
+    try:
+        rel = self_update.latest(C.UPDATE_REPO)
+    except Exception as e:  # offline, GitHub down, rate limited...
+        log.info("Couldn't check for overlay updates: %s", e)
+        return None
+    if not rel or not rel.get("exe_zip_url"):
+        return None
+    if self_update.parse(rel["version"]) <= self_update.parse(local_version):
+        log.info("Overlay %s is up to date", local_version)
+        return None
+    return rel
+
+
+def download(url: str, dest: Path, progress=None) -> None:
+    """progress(done_bytes, total_bytes) -> False cancels (raises InterruptedError)."""
+    from tools.self_update import HEADERS
+    req = urllib.request.Request(url, headers={**HEADERS, "Accept": "application/octet-stream"})
+    with urllib.request.urlopen(req, timeout=30) as r, open(dest, "wb") as f:
+        total = int(r.headers.get("Content-Length") or 0)
+        done = 0
+        while chunk := r.read(256 * 1024):
+            f.write(chunk)
+            done += len(chunk)
+            if progress and progress(done, total) is False:
+                raise InterruptedError("cancelled")
+
+
+def _extract(zpath: Path, root: Path) -> Path:
+    dest = root / UPDATE_DIR
+    shutil.rmtree(dest, ignore_errors=True)
+    with zipfile.ZipFile(zpath) as z:
+        for name in z.namelist():  # refuse anything that would land outside the folder
+            if name.startswith(("/", "\\")) or ".." in Path(name).parts or ":" in name:
+                raise ValueError(f"unsafe path in update: {name}")
+        z.extractall(dest)
+    return dest
+
+
+def unpack(zpath: Path, root: Path) -> Path:
+    """Unpacks a release's exe zip into root/_update; returns the folder holding the new exe."""
+    dest = _extract(zpath, root)
+    found = [p.parent for p in dest.rglob(EXE_NAME) if (p.parent / "_internal").is_dir()]
+    if len(found) != 1 or not (found[0] / "VERSION").is_file():
+        raise ValueError("the update zip doesn't look like this overlay")
+    return found[0]
+
+
+# ---------- the small update ----------
+def sha256(p: Path) -> str:
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        while chunk := f.read(1 << 20):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _same(p: Path, size: int, digest: str) -> bool:
+    try:
+        return p.stat().st_size == size and sha256(p) == digest
+    except OSError:
+        return False
+
+
+def files_needed(files: dict, root: Path) -> list[str]:
+    """The files of a release (its file list) this install doesn't have as they are."""
+    return [n for n, (size, digest) in files.items() if not _same(root / n, size, digest)]
+
+
+def fetch_file_list(url: str) -> dict:
+    from tools.self_update import HEADERS
+    req = urllib.request.Request(url, headers={**HEADERS, "Accept": "application/octet-stream"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        lst = json.loads(r.read().decode("utf-8"))
+    if not isinstance(lst.get("files"), dict) or not isinstance(lst.get("update_zip"), list):
+        raise ValueError("unexpected file list")
+    return lst
+
+
+def small_update(rel: dict, root: Path) -> dict | None:
+    """The release's file list if its update zip has everything this install lacks, else None."""
+    if not rel.get("patch_zip_url") or not rel.get("files_url"):
+        return None
+    lst = fetch_file_list(rel["files_url"])
+    need = files_needed(lst["files"], root)
+    missing = set(need) - set(lst["update_zip"])
+    if missing:
+        log.info("The small update lacks %d file(s) this install needs (e.g. %s): full download",
+                 len(missing), sorted(missing)[0])
+        return None
+    return lst
+
+
+def unpack_small(zpath: Path, lst: dict, root: Path, tick=None) -> Path:
+    """Puts the new version together in root/_update: the update zip, plus the files this install
+    already has (copied). Every file is checked against the release's list."""
+    dest = _extract(zpath, root)
+    found = [p.parent for p in dest.rglob(EXE_NAME)]
+    if len(found) != 1:
+        raise ValueError("the update zip doesn't look like this overlay")
+    new_dir = found[0]
+    files = lst["files"]
+    for n, (size, digest) in files.items():
+        p = new_dir / n
+        if p.is_file():  # from the zip: must be exactly the listed file
+            if not _same(p, size, digest):
+                raise ValueError(f"{n} in the update zip isn't the listed file")
+            continue
+        src = root / n
+        if not _same(src, size, digest):  # changed since the check: let the full zip do it
+            raise ValueError(f"{n} isn't the same here any more")
+        p.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, p)
+        if p.stat().st_size != size:
+            raise ValueError(f"copying {n} failed")
+        if tick:
+            tick()
+    extra = [p for p in new_dir.rglob("*") if p.is_file() and p.relative_to(new_dir).as_posix() not in files]
+    if extra or not (new_dir / "_internal").is_dir() or not (new_dir / "VERSION").is_file():
+        raise ValueError("the update doesn't match its file list")
+    return new_dir
+
+
+def start_new_version(new_dir: Path, args: list[str]) -> None:
+    """Starts the new exe in update mode; the caller must quit right after."""
+    flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+    subprocess.Popen([str(new_dir / EXE_NAME), FINISH_FLAG, str(Path(sys.executable).resolve()), str(os.getpid()),
+                      *args], cwd=str(new_dir), creationflags=flags, close_fds=True)
+
+
+def leftovers(root: Path) -> list[Path]:
+    names = [UPDATE_DIR, UPDATE_DIR + ".zip", EXE_NAME + ".old"] + [n + ".old" for n in REPLACED]
+    return [root / n for n in names if (root / n).exists()]
+
+
+def clean_up(root: Path | None = None, tries: int = 30) -> threading.Thread | None:
+    """Deletes what an update left behind. Runs in the background: the process that did the update
+    may take a moment to close."""
+    root = root or app_dir()
+    if not leftovers(root):
+        return None
+
+    def run():
+        for _ in range(tries):
+            for p in leftovers(root):
+                if p.is_dir():
+                    shutil.rmtree(p, ignore_errors=True)
+                else:
+                    try:
+                        p.unlink()
+                    except OSError:
+                        pass
+            if not leftovers(root):
+                return
+            time.sleep(1)
+    t = threading.Thread(target=run, daemon=True, name="update-cleanup")
+    t.start()
+    return t
+
+
+def prepare(rel: dict, root: Path, zpath: Path, progress=None, status=lambda text, installing=False: None) -> Path:
+    """Downloads the new version and puts it together in root/_update (the small update if it's
+    enough, the full zip otherwise); returns the folder of the new exe."""
+    lst = None
+    try:
+        status("Checking which files changed…")
+        lst = small_update(rel, root)
+    except Exception as e:  # no list, offline for a moment...: the full zip still works
+        log.info("No small update (%s): full download", e)
+    if lst is not None:
+        size = rel.get("patch_zip_size") or 0
+
+        def prog(done, total):
+            return progress(done, total or size) if progress else True
+        try:
+            status(f"Downloading the changed files ({size / 1e6:.1f} MB)…")
+            download(rel["patch_zip_url"], zpath, prog)
+            status("Installing…", installing=True)
+            new_dir = unpack_small(zpath, lst, root, tick=lambda: status("Installing…", installing=True))
+            log.info("Small update to %s ready (%.1f MB downloaded)", rel["version"], zpath.stat().st_size / 1e6)
+            return new_dir
+        except InterruptedError:
+            raise
+        except Exception as e:
+            log.warning("The small update didn't work (%s): downloading the full version", e)
+            shutil.rmtree(root / UPDATE_DIR, ignore_errors=True)
+    size = rel.get("exe_zip_size") or 0
+
+    def prog_full(done, total):
+        return progress(done, total or size) if progress else True
+    status(f"Downloading ({size / 1e6:.0f} MB)…")
+    download(rel["exe_zip_url"], zpath, prog_full)
+    status("Installing…", installing=True)
+    return unpack(zpath, root)
+
+
+def run_update_ui(cfg: dict, local_version: str, args: list[str]) -> bool:
+    """Checks for a newer exe and installs it with a progress window. True = the new version is
+    starting and this one has to quit; False = carry on (up to date, offline, cancelled, failed)."""
+    if cfg.get("check_for_app_updates", True) is False:
+        return False
+    rel = check(local_version)
+    if not rel:
+        return False
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication, QMessageBox, QProgressDialog
+
+    root = app_dir()
+    notes = rel["notes"][:600]
+    log.info("A new version of the overlay is out: %s (you have %s)", rel["version"], local_version)
+    dlg = QProgressDialog(f"Updating PoT Quest Overlay to {rel['version']} (you have {local_version})…"
+                          + (f"\n\n{notes}" if notes else ""), "Skip for now", 0, 100)
+    dlg.setWindowTitle("PoT Quest Overlay update")
+    dlg.setWindowModality(Qt.ApplicationModal)
+    dlg.setMinimumWidth(460)
+    dlg.setMinimumDuration(0)
+    dlg.setValue(0)
+    QApplication.processEvents()
+    head = f"Updating PoT Quest Overlay to {rel['version']} (you have {local_version})"
+
+    def status(text, installing=False):
+        dlg.setLabelText(f"{head}\n{text}" + (f"\n\n{notes}" if notes else ""))
+        if installing:
+            dlg.setCancelButton(None)
+        QApplication.processEvents()
+
+    def progress(done, total):
+        if total:
+            dlg.setValue(min(99, int(done * 100 / total)))
+        QApplication.processEvents()
+        return not dlg.wasCanceled()
+
+    zpath = root / (UPDATE_DIR + ".zip")
+    try:
+        new_dir = prepare(rel, root, zpath, progress, status)
+        (new_dir / NOTES).write_text(json.dumps({"version": rel["version"], "notes": rel["notes"] or ""}),
+                                     encoding="utf-8")
+        start_new_version(new_dir, args)
+        log.info("Update to %s downloaded; the new version takes over", rel["version"])
+        return True
+    except InterruptedError:
+        log.info("Update to %s skipped", rel["version"])
+    except Exception as e:  # never stop the overlay from starting
+        log.exception("Update to %s failed", rel["version"])
+        QMessageBox.warning(None, "PoT Quest Overlay update",
+                            f"Couldn't install the update to {rel['version']} ({e}).\n\n"
+                            "Starting the current version; it tries again next time.")
+    finally:
+        dlg.close()
+        try:
+            zpath.unlink()
+        except OSError:
+            pass
+    clean_up(root)
+    return False
+
+
+# ---------- in the new exe, started with --finish-update ----------
+def _wait_for_exit(pid: int, timeout_s: float = 60) -> None:
+    SYNCHRONIZE = 0x00100000
+    k32 = ctypes.windll.kernel32
+    h = k32.OpenProcess(SYNCHRONIZE, False, pid)
+    if h:  # no handle = it's gone already
+        k32.WaitForSingleObject(h, int(timeout_s * 1000))
+        k32.CloseHandle(h)
+
+
+def _retry(fn, tries: int = 20):
+    for i in range(tries):
+        try:
+            return fn()
+        except OSError:
+            if i == tries - 1:
+                raise
+            time.sleep(0.5)  # an antivirus scan or the old process still letting go
+
+
+def _remove(p: Path) -> None:
+    if p.is_dir():
+        shutil.rmtree(p)
+    elif p.exists():
+        p.unlink()
+
+
+def swap(new_dir: Path, exe: Path) -> None:
+    """Replaces exe (and the _internal and VERSION next to it) with the ones in new_dir.
+    On failure everything is put back as it was and the error is raised."""
+    target = exe.parent
+    pairs = [(new_dir / EXE_NAME, exe)] + [(new_dir / n, target / n) for n in REPLACED]
+    for new, _ in pairs:
+        if not new.exists():
+            raise FileNotFoundError(new)
+    moved: list[tuple[Path, Path]] = []
+    created: list[Path] = []
+    try:
+        for _, cur in pairs:
+            old = cur.with_name(cur.name + ".old")
+            _retry(lambda: _remove(old))
+            if cur.exists():
+                _retry(lambda: cur.rename(old))
+                moved.append((cur, old))
+        for new, cur in pairs:
+            created.append(cur)
+            if new.is_dir():
+                shutil.copytree(new, cur)
+            else:
+                shutil.copy2(new, cur)
+    except Exception:
+        for cur in created:
+            try:
+                _remove(cur)
+            except OSError:
+                pass
+        for cur, old in moved:
+            try:
+                if not cur.exists():
+                    old.rename(cur)
+            except OSError:
+                pass
+        raise
+
+
+def _note(target: Path, msg: str) -> None:
+    """A line in the installed overlay's log (data/overlay.log; its Log page shows it)."""
+    try:
+        (target / "data").mkdir(exist_ok=True)
+        with open(target / "data" / "overlay.log", "a", encoding="utf-8") as f:
+            f.write(time.strftime("%Y-%m-%d %H:%M:%S") + f" INFO update: {msg}\n")
+    except OSError:
+        pass
+
+
+def finish_update(args: list[str]) -> int:
+    """Entry point of --finish-update <old exe> <old pid> [args] (see the module notes)."""
+    if len(args) < 2:
+        return 2
+    exe, pid, rest = Path(args[0]), int(args[1]), args[2:]
+    target = exe.parent
+    new_dir = app_dir()
+    _wait_for_exit(pid)
+    try:
+        swap(new_dir, exe)
+    except Exception as e:
+        _note(target, f"failed: {e!r}")
+        ctypes.windll.user32.MessageBoxW(None, f"Couldn't install the update ({e}).\n\n"
+                                         "Starting the current version; it tries again next time.",
+                                         "PoT Quest Overlay update", 0x30)
+    else:
+        version = (new_dir / "VERSION").read_text(encoding="utf-8").strip()
+        try:  # quest data, README...: the program is in place already, so a problem here isn't fatal
+            from tools import self_update
+            self_update.apply_files(new_dir, target, skip=(EXE_NAME, "_internal/", "VERSION", NOTES))
+        except Exception as e:
+            _note(target, f"couldn't copy all of {version}'s data files: {e!r}")
+        try:
+            shutil.copy2(new_dir / NOTES, target / "data" / NOTES)
+        except OSError:
+            pass
+        _note(target, f"installed {version}")
+    flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+    subprocess.Popen([str(exe), *rest], cwd=str(target), creationflags=flags, close_fds=True)
+    return 0

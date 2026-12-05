@@ -82,7 +82,7 @@ def test_no_needless_repaints() -> None:
 
 
 def test_toggle() -> None:
-    print("tray toggle")
+    print("control panel: food and fish buffs")
     from PySide6.QtWidgets import QApplication
 
     tmp = Path(tempfile.mkdtemp(prefix="potoverlay_layers_"))
@@ -96,37 +96,37 @@ def test_toggle() -> None:
     from potoverlay.app import App
     app = App(qapp)
 
-    def group_menu(name):
-        food = next(a.menu() for a in app.menu.actions() if a.menu() and a.text() == "Food")
-        return food, next(a.menu() for a in food.actions() if a.menu() and a.text().startswith(name))
+    from potoverlay.layers import FOOD_GROUPS
+    app.open_panel("Food & water")  # the control panel's Food & water page
+    panel = app.panel
 
     def saved():
         return sorted(json.loads(C.CONFIG_PATH.read_text(encoding="utf-8")).get("layers") or [])
 
     try:
-        food, fish = group_menu("Fish")
-        groups = [a.text() for a in food.actions() if a.menu()]
-        check("Food menu has the food groups", groups[:3] == ["Fish", "Shellfish", "Meat"] and len(groups) == 8,
-              str(groups))
-        items = {a.text(): a for a in fish.actions() if a.text()}
-        check("Fish group: 'All' plus each item", list(items) == ["All fish", "Fish", "Diseased fish",
-                                                                 "Krill feeding areas"], str(list(items)))
-        items["Fish"].setChecked(True)  # what clicking it does
+        check("Food page has the food groups", [g.name for g in FOOD_GROUPS][:3] == ["Fish", "Shellfish", "Meat"]
+              and list(panel.group_all) == [g.name for g in FOOD_GROUPS] and len(panel.group_all) == 8,
+              str(list(panel.group_all)))
+        fish_ids = [k for k, _ in FOOD_GROUPS[0].items]
+        check("Fish group: one chip per item", [panel.food_chips[k].text() for k in fish_ids]
+              == ["Fish", "Diseased fish", "Krill feeding areas"])
+        tracker_before = app.tracker
+        panel.food_chips["fish_spawn"].click()  # what clicking it does
         end = time.time() + 5
         while time.time() < end and not app.tracker._layers:
             qapp.processEvents()
             time.sleep(0.05)
         check("turning one item on is saved", saved() == ["fish_spawn"], str(saved()))
         check("overlay loads it", [l.kind.id for l in app.tracker._layers] == ["fish_spawn"])
-        food, fish = group_menu("Fish")
-        check("menu shows it ticked, group shows the count", any(a.text() == "Fish" and a.isChecked()
-              for a in fish.actions()) and any(a.text() == "Fish (1 on)" for a in food.actions()))
+        check("...live, without restarting anything", app.tracker is tracker_before)
+        check("chip shows it on, page shows the count", panel.food_chips["fish_spawn"].isChecked()
+              and panel.food_count.text() == "1 shown" and not panel.group_all["Fish"].toggle.isChecked())
 
-        _, insects = group_menu("Insects")
-        next(a for a in insects.actions() if a.text() == "All insects").setChecked(True)
+        panel.group_all["Insects"].toggle.click()
         qapp.processEvents()
-        check("'All insects' turns on the whole group", saved() == sorted(
+        check("'Insects' switch turns on the whole group", saved() == sorted(
             ["fish_spawn", "ant_hill", "termites", "grubby_log", "wasp_nest"]), str(saved()))
+        check("...and its chips show it", all(panel.food_chips[k].isChecked() for k, _ in FOOD_GROUPS[3].items))
         from potoverlay.layers import layer_legend, load_layers
         legend = layer_legend(load_layers("riparia", saved()))
         lines = [e[0] for e in legend]
@@ -138,39 +138,35 @@ def test_toggle() -> None:
         gap = min(float(np.linalg.norm(a - b)) for i, a in enumerate(labs) for b in labs[i + 1:])
         check("...that can be told apart", gap >= MIN_COLOR_GAP, f"closest pair {gap:.0f}")
 
-        food, _ = group_menu("Fish")
-        next(a for a in food.actions() if a.text() == "Hide all food").trigger()
+        panel.hide_food_btn.click()
         qapp.processEvents()
-        check("'Hide all food' clears everything", saved() == [], str(saved()))
+        check("'Hide all food' clears everything", saved() == [] and not any(c.isChecked() for c in
+                                                                             panel.food_chips.values()), str(saved()))
 
-        food, _ = group_menu("Fish")
-        water = next(a for a in food.actions() if a.text().startswith("Fresh water"))
-        water.setChecked(True)
+        panel.row_water.toggle.click()
         end = time.time() + 10
         while time.time() < end and getattr(app.tracker, "_fresh", None) is None:
             qapp.processEvents()
             time.sleep(0.05)
-        check("Fresh water toggle: saved and loaded",
+        check("Fresh water switch: saved and loaded",
               json.loads(C.CONFIG_PATH.read_text(encoding="utf-8")).get("fresh_water") is True
               and app.tracker._fresh is not None and len(app.tracker._fresh) > 0)
         check("legend line for it", ("Fresh water", "#3fa9ff", "zone") in app.tracker._legend({}))
+        check("Home page's switch shows it too", panel.row_water_q.toggle.isChecked())
 
         app.cfg["active_map"] = "panjura"
         app._build_menu()
-        _, fish = group_menu("Fish")
-        check("items missing on this map are marked", any(a.text() == "Krill feeding areas (not on this map)"
-                                                          for a in fish.actions()))
+        check("items missing on this map are greyed out", not panel.food_chips["krill"].isEnabled()
+              and panel.food_chips["krill"].toolTip() == "Not on this map")
 
         print("fish buffs")
-
-        def buff_menu():
-            return next(a.menu() for a in app.menu.actions() if a.menu() and a.text().startswith("Fish buffs"))
-        acts = {a.text(): a for a in buff_menu().actions() if a.isCheckable()}
-        check("one toggle per fish", len(acts) >= 10 and "Pike - Stamina recovery up" in acts, str(list(acts)))
+        rows = panel.buff_rows
+        check("one switch per fish", len(rows) >= 10 and "pike" in rows and "arapaima" in rows, str(list(rows)))
         restarts = []
         app.restart = lambda: restarts.append(1)  # toggling a buff must not restart the tracking
-        acts["Pike - Stamina recovery up"].setChecked(True)
-        acts["Arapaima - +20% Bleed healing & health recovery (2 min)"].setChecked(True)
+        rows["pike"].toggle.click()
+        qapp.processEvents()
+        panel.buff_rows["arapaima"].toggle.click()
         qapp.processEvents()
         check("saved", json.loads(C.CONFIG_PATH.read_text(encoding="utf-8"))["fish_buffs"] == ["pike", "arapaima"])
         check("shown next to the minimap and on the in-game map",
@@ -179,11 +175,13 @@ def test_toggle() -> None:
               and app.map_overlay.notes == app.overlay.notes, str(app.overlay.notes))
         check("no restart", not restarts)
         check("overlay widened for the long line", app.overlay.ox > 48 + 200, str(app.overlay.ox))
-        check("menu shows the count", buff_menu() is not None and buff_menu().title() == "Fish buffs (2 shown)",
-              buff_menu().title())
-        next(a for a in buff_menu().actions() if a.text() == "Hide all fish buffs").trigger()
+        check("switches show it", panel.buff_rows["pike"].toggle.isChecked() and panel.hide_buffs_btn.isEnabled())
+        panel.hide_buffs_btn.click()
         qapp.processEvents()
-        check("'Hide all fish buffs'", app.overlay.notes == [] and app.overlay.ox == 48 + 200)
+        check("'Hide all fish buffs'", app.overlay.notes == [] and app.overlay.ox == 48 + 200
+              and not panel.buff_rows["pike"].toggle.isChecked())
+        tray = [a.text() for a in app.menu.actions() if a.text()]
+        check("tray menu is just the essentials", len(tray) <= 6 and tray[0] == "Open control panel", str(tray))
     finally:
         app.shutdown()
 

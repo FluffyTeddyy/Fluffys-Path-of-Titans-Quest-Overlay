@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QMessageBox, QPushButton, QSplitter, QVBoxLayout, QWidget,
 )
 
+from potoverlay import appicon
 from potoverlay import config as C
 from potoverlay.quests import Quest, QuestDB
 
@@ -279,7 +280,9 @@ class Editor(QMainWindow):
 
 
 def main() -> int:
+    appicon.set_app_id()
     app = QApplication(sys.argv)
+    appicon.apply(app)
     w = Editor()
     w.show()
     return app.exec()

@@ -13,27 +13,30 @@ from collections import deque
 from dataclasses import replace
 
 import numpy as np
+import shiboken6
 
 # One Qt pixel = one physical screen pixel, so overlay coordinates match mss captures.
 os.environ.setdefault("QT_ENABLE_HIGHDPI_SCALING", "0")
 
 from PySide6.QtCore import QProcess, QThread, Qt, QTimer, QUrl, Signal  # noqa: E402
 from PySide6.QtGui import (  # noqa: E402
-    QAction, QActionGroup, QColor, QDesktopServices, QIcon, QPainter, QPen, QPixmap,
+    QAction, QDesktopServices,
 )
 from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon  # noqa: E402
 
 from . import config as C  # noqa: E402
 from . import fishbuffs, freshwater, gamelaunch  # noqa: E402
-from . import underwater  # noqa: E402
+from . import applog, appicon, underwater  # noqa: E402
+from .appicon import make_icon  # noqa: E402
 from .capture import ScreenGrabber  # noqa: E402
 from .locator import Fix, MapLocator, StillMinimap, build_minimap_mask  # noqa: E402
 from .mapdetect import MultiMapTracker  # noqa: E402
 from .mapview import MapScreenDetector, MapWindowProbe, layout_view_layer, layout_view_markers  # noqa: E402
-from .layers import (FOOD_GROUPS, HOARD_LISTS, available_kinds, hoard_layer, hoard_type,  # noqa: E402
+from .layers import (HOARD_LISTS, hoard_layer, hoard_type,  # noqa: E402
                      NEST_KINDS, Layer, layer_legend, load_layers, nest_layers, spawn_index)
 from .markers import OverlayState, assign_colors, item_color, layout_layer, layout_markers  # noqa: E402
 from .overlay import MapScreenOverlay, Overlay  # noqa: E402
+from .panel import ControlPanel  # noqa: E402
 from .quests import HOARD_KEY, NEST_KEY, ActiveQuestTracker, Quest, QuestDB, objective_id  # noqa: E402
 from .questlog import QuestLog  # noqa: E402
 from .updates import UpdateChecker  # noqa: E402
@@ -108,6 +111,12 @@ class TrackerWorker(QThread):
         self._map_name = cfg["active_map"]
         self._map_dirty = True
         self._map_search = False  # F9: look on the other maps too
+        self._layers_dirty = False  # food or fresh water switched: load them again
+
+    def reload_layers(self) -> None:
+        """Food or fresh water switched in the control panel: load them again (no restart)."""
+        with self._lock:
+            self._layers_dirty = True
 
     def request_map_search(self) -> None:
         """F9: look for the minimap on the other maps for a while (if it doesn't match this one)."""
@@ -300,6 +309,9 @@ class TrackerWorker(QThread):
                 if getattr(self, "_map_search", False):
                     maps.request_search(time.perf_counter())
                     self._map_search = False
+                if self._layers_dirty:
+                    self._load_layers(maps.active or self._map_name)
+                    self._layers_dirty = False
 
             if not game_shown(cfg, mon, mm):
                 self.state_ready.emit(OverlayState(False))
@@ -725,20 +737,6 @@ def game_shown(cfg: dict, monitor: dict, region: dict) -> bool:
     return game_is_focused(cfg["game_window_titles"])
 
 
-def make_icon() -> QIcon:
-    pm = QPixmap(64, 64)
-    pm.fill(Qt.transparent)
-    p = QPainter(pm)
-    p.setRenderHint(QPainter.Antialiasing)
-    p.setPen(QPen(QColor(20, 20, 20), 4))
-    p.setBrush(QColor(60, 110, 70))
-    p.drawEllipse(4, 4, 56, 56)
-    p.setBrush(QColor("#ffd23f"))
-    p.drawEllipse(36, 14, 16, 16)
-    p.end()
-    return QIcon(pm)
-
-
 class App:
     GAME_CHECK_MS = 3000         # with_game: how often the process list is checked
     GIVE_UP_WAITING_S = 30 * 60  # with_game: quit if the game never starts
@@ -770,8 +768,11 @@ class App:
         self._apply_fish_buffs()
 
         self.tray = QSystemTrayIcon(make_icon())
-        self.tray.setToolTip("PoT Quest Overlay")
+        self.tray.setToolTip("PoT Quest Overlay (click for the control panel)")
+        self.tray.activated.connect(self._on_tray_activated)
         self.extras = local_extras.Extras(self) if local_extras else None
+        self.panel: ControlPanel | None = None
+        self.map_screen_open = False
         self._build_menu()
         self.tray.show()
 
@@ -808,6 +809,14 @@ class App:
             self._game_timer.start(self.GAME_CHECK_MS)
         self.overlay.show()
         qapp.aboutToQuit.connect(self.shutdown)
+        # The control panel shows at start (setting), and always the first time, so it's easy to find.
+        self._panel_auto = False
+        if self.cfg.get("open_panel_at_start", True) or not self.cfg.get("panel_seen"):
+            if not self.cfg.get("panel_seen"):
+                self._save_cfg_key("panel_seen", True)
+            self._panel_auto = True
+            QTimer.singleShot(300, self.open_panel)
+        QTimer.singleShot(1500, self._after_start)
 
         # Newer quest data out (e.g. after a game patch)? One quick request, in the background.
         self.data_update: str = ""   # Potservers' newer data date, if any
@@ -830,7 +839,10 @@ class App:
             if running:
                 self.waiting_for_game = False
                 self.tray.setToolTip("PoT Quest Overlay")
+                log.info("Path of Titans is running: tracking starts")
                 self.start_workers()
+                if self.panel is not None and self._panel_auto and self.panel.isVisible():
+                    self.panel.showMinimized()  # opened by itself at start: out of the game's way
             elif time.monotonic() - self._wait_started > self.GIVE_UP_WAITING_S:
                 log.info("Path of Titans didn't start; quitting")
                 self.qapp.quit()
@@ -875,8 +887,12 @@ class App:
         for wkr in (self.tracker, self.quests):
             if wkr is not None:
                 wkr.stop()
-                if not wkr.wait(5000) and wkr is self.tracker:
-                    self._locators = {}  # still running: don't share its maps with the next one
+                if not wkr.wait(5000):
+                    # Still busy (e.g. Windows' OCR engine starting up, which can't be interrupted).
+                    # Keep hold of it until it ends: a thread thrown away while running makes Qt abort.
+                    self._stragglers = [w for w in getattr(self, "_stragglers", []) if w.isRunning()] + [wkr]
+                    if wkr is self.tracker:
+                        self._locators = {}  # don't share its maps with the next one
                 elif wkr is self.tracker and wkr.maps is not None:
                     self._maps_locked = wkr.maps.locked  # map found: the next tracker doesn't search
         self.tracker = self.quests = None
@@ -937,7 +953,8 @@ class App:
         if self._msg_is_update:
             self.run_data_update()
 
-    UPDATE_ARGS = ["-u", "-m", "tools.fetch_potservers", "--refresh"]
+    UPDATE_MODULE = ("tools.fetch_potservers", "--refresh")
+    UPDATE_ARGS: list[str] | None = None  # tests: run these with this Python instead
 
     def run_data_update(self, auto: bool = False) -> None:
         """Update the quest data invisibly in the background. The overlay keeps running on the
@@ -954,7 +971,10 @@ class App:
         p.readyReadStandardOutput.connect(self._on_update_output)
         p.finished.connect(self._on_update_finished)
         self._update_proc = p
-        p.start(sys.executable, self.UPDATE_ARGS)
+        if self.UPDATE_ARGS:
+            p.start(sys.executable, self.UPDATE_ARGS)
+        else:
+            p.start(*C.module_command(*self.UPDATE_MODULE))
         self._build_menu()
         if auto:
             when = f" ({self.data_update[:10]})" if self.data_update else ""
@@ -965,7 +985,7 @@ class App:
         else:
             self._notify("Updating quest data in the background",
                          "Keep playing: the overlay keeps working with the current quests and switches to the "
-                         "new ones by itself when it's done (about 15 min). Progress is in the tray menu.")
+                         "new ones by itself when it's done (about 15 min). Progress is in the control panel.")
 
     def _on_update_output(self) -> None:
         text = bytes(self._update_proc.readAllStandardOutput()).decode("utf-8", "replace")
@@ -981,9 +1001,13 @@ class App:
                 self._update_progress = "downloading quests"
             elif line.startswith("["):
                 self._update_progress = "maps"
+            if not m:  # the update's own messages (not its "12/300" counter) go to the log
+                log.info("quest data update: %s", line)
         self.tray.setToolTip(f"PoT Quest Overlay - updating quest data: {self._update_progress}"[:127])
         if self.act_update is not None:
             self.act_update.setText(self._update_text())
+        if self.panel is not None and self.panel.isVisible():
+            self.panel.sync_live()
 
     def _update_text(self) -> str:
         return f"Updating quest data in the background: {self._update_progress} (keep playing)"
@@ -1003,7 +1027,7 @@ class App:
             self._build_menu()
             self._notify("Quest data update stopped",
                          f"{self._update_last_line[:120]}\nNo harm done: the overlay still uses the current "
-                         "quests. Try again from the tray menu; it continues where it stopped.")
+                         "quests. Try again from the control panel; it continues where it stopped.")
 
     @staticmethod
     def _quest_names_on_disk() -> set:
@@ -1016,6 +1040,7 @@ class App:
         return out
 
     def on_map_screen(self, is_open: bool) -> None:
+        self.map_screen_open = bool(is_open)
         if self.quests:
             self.quests.paused = is_open
 
@@ -1043,150 +1068,69 @@ class App:
 
     # ---------- tray menu ----------
     def _build_menu(self) -> None:
+        """The tray menu: just the essentials. Everything else is in the control panel (click the tray
+        icon). Called whenever settings change, so it also refreshes the panel."""
         menu = QMenu()
-        a = QAction(f"Show overlay ({self.cfg.get('toggle_hotkey') or 'no hotkey'})", menu, checkable=True)
+        a = menu.addAction("Open control panel", self.open_panel)
+        f = a.font()
+        f.setBold(True)
+        a.setFont(f)
+        menu.addSeparator()
+        a = QAction(f"Show markers ({self.cfg.get('toggle_hotkey') or 'no hotkey'})", menu, checkable=True)
         a.setChecked(not self.overlay.user_hidden)
         a.toggled.connect(self.set_overlay_visible)
         self.act_show = a
         menu.addAction(a)
-
-        a = QAction("Markers on the in-game map too", menu, checkable=True)
-        a.setChecked(bool(self.cfg["map_screen_mode"]))
-        a.toggled.connect(self.set_map_screen_mode)
-        menu.addAction(a)
-
-        a = QAction("In-game map: every spawn of items I still need", menu, checkable=True)
-        a.setChecked(bool(self.cfg.get("map_all_item_spawns")))
-        a.toggled.connect(self.set_map_all_item_spawns)
-        menu.addAction(a)
-
-        a = QAction("Nesting mode: show nest materials", menu, checkable=True)
-        a.setChecked(bool(self.cfg.get("nesting_mode")))
-        a.toggled.connect(self.set_nesting_mode)
-        menu.addAction(a)
-
-        a = QAction("Hide underwater items (my dinosaur can't dive)", menu, checkable=True)
-        a.setChecked(bool(self.cfg.get("hide_underwater")))
-        a.toggled.connect(self.set_hide_underwater)
-        menu.addAction(a)
-
-        a = QAction("Stay on when I click another window (game still in view)", menu, checkable=True)
-        a.setChecked(bool(self.cfg.get("stay_when_game_visible", True)))
-        a.toggled.connect(self.set_stay_when_game_visible)
-        menu.addAction(a)
-
-        a = QAction("Show all quests (ignore quest panel)", menu, checkable=True)
-        a.setChecked(bool(self.cfg["show_all_quests"]))
-        a.toggled.connect(self.set_show_all)
-        menu.addAction(a)
-
-        maps_menu = menu.addMenu("Map")
-        a = QAction("Auto-detect map", maps_menu, checkable=True)
-        a.setChecked(bool(self.cfg["auto_detect_map"]))
-        a.toggled.connect(self.set_auto_detect)
-        maps_menu.addAction(a)
-        maps_menu.addSeparator()
-        group = QActionGroup(maps_menu)
-        maps = C.list_maps()
-        for name in maps:
-            act = QAction(name, maps_menu, checkable=True)
-            act.setChecked(name == self.cfg["active_map"])
-            act.triggered.connect(lambda _=False, n=name: self.set_map(n))
-            group.addAction(act)
-            maps_menu.addAction(act)
-        if not maps:
-            maps_menu.addAction("(put map images in data/maps)").setEnabled(False)
-
-        food_menu = menu.addMenu("Food")
-        a = QAction("Fresh water (blue areas)", food_menu, checkable=True)
-        a.setChecked(bool(self.cfg.get("fresh_water")))
-        a.toggled.connect(self.set_fresh_water)
-        food_menu.addAction(a)
-        food_menu.addSeparator()
-        on = set(self.cfg.get("layers") or [])
-        here = available_kinds(self.cfg.get("active_map", ""))
-        for group in FOOD_GROUPS:
-            ids = [kid for kid, _ in group.items]
-            n_on = sum(kid in on for kid in ids)
-            sub = food_menu.addMenu(f"{group.name} ({n_on} on)" if n_on else group.name)
-            if len(ids) > 1:
-                act = QAction(f"All {group.name.lower()}", sub, checkable=True)
-                act.setChecked(n_on == len(ids))
-                act.toggled.connect(lambda checked, k=ids: self.set_layers(k, checked))
-                sub.addAction(act)
-                sub.addSeparator()
-            for kid, label in group.items:
-                missing = here and kid not in here
-                act = QAction(label + (" (not on this map)" if missing else ""), sub, checkable=True)
-                act.setChecked(kid in on)
-                act.toggled.connect(lambda checked, k=kid: self.set_layers([k], checked))
-                sub.addAction(act)
-        if on:
-            food_menu.addSeparator()
-            food_menu.addAction("Hide all food", lambda: self.set_layers(sorted(on), False))
-
-        chosen = set(self.cfg.get("fish_buffs") or [])
-        buffs = fishbuffs.load()
-        n_on = sum(b.id in chosen for b in buffs)
-        buff_menu = menu.addMenu(f"Fish buffs ({n_on} shown)" if n_on else "Fish buffs")
-        for b in buffs:
-            act = QAction(b.text(), buff_menu, checkable=True)
-            act.setChecked(b.id in chosen)
-            act.toggled.connect(lambda checked, k=b.id: self.set_fish_buff(k, checked))
-            buff_menu.addAction(act)
-        buff_menu.addSeparator()
-        if chosen:
-            buff_menu.addAction("Hide all fish buffs", lambda: self.set_fish_buffs([]))
-        buff_menu.addAction("Edit buff values...", self.edit_fish_buffs)
-
-        speed_menu = menu.addMenu("Update speed")
-        speed_group = QActionGroup(speed_menu)
-        current = C.speed_preset_name(self.cfg)
-        for name, mm_fps, map_fps, note in C.SPEED_PRESETS:
-            act = QAction(f"{name}: minimap {mm_fps}/s, in-game map {map_fps}/s ({note})", speed_menu,
-                          checkable=True)
-            act.setChecked(name == current)
-            act.triggered.connect(lambda _=False, a=mm_fps, b=map_fps: self.set_speed(a, b))
-            speed_group.addAction(act)
-            speed_menu.addAction(act)
-        if current is None:
-            act = QAction(f"Custom: minimap {self.cfg['tracking_fps']:g}/s, in-game map "
-                          f"{self.cfg['map_screen_fps']:g}/s (from config.json)", speed_menu, checkable=True)
-            act.setChecked(True)
-            act.setEnabled(False)
-            speed_menu.addAction(act)
-        speed_menu.addSeparator()
-        speed_menu.addAction("Set your own in config.json...", self.edit_config)
-
-        menu.addSeparator()
         menu.addAction(f"Refresh quests and map now ({self.cfg.get('refresh_hotkey') or 'no hotkey'})",
                        self.refresh_quests)
-        if self.extras:
-            self.extras.add_menu(menu)
-        menu.addAction("Show last quest panel text...", self.show_last_text)
-        menu.addAction("Open quest log...",
-                       lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(C.DATA_DIR / "quest_log.txt"))))
-        menu.addAction("Quest editor...", lambda: self.run_tool("tools.quest_editor"))
-        menu.addAction("Calibrate screen regions...", lambda: self.run_tool("tools.calibrate"))
-        menu.addAction("Make desktop shortcut: Path of Titans + Overlay", self.make_game_shortcut)
-        menu.addAction("Reload config and quests", self.restart)
+        self.act_update = None
         if getattr(self, "_update_proc", None) is not None:
             self.act_update = menu.addAction(self._update_text())
             self.act_update.setEnabled(False)
-        else:
-            new = getattr(self, "data_update", "")
-            self.act_update = menu.addAction(
-                f"Update quest data: new from {new[:10]} (runs in the background)" if new
-                else "Update quest data (runs in the background)", self.run_data_update)
-        menu.addSeparator()
-        menu.addAction("Map and quest data from Potservers (potservers.net)",
-                       lambda: QDesktopServices.openUrl(QUrl("https://potservers.net")))
-        menu.addAction("Fresh water from VulnonaMAP by Coco.N (vulnona.com/game/map)",
-                       lambda: QDesktopServices.openUrl(QUrl("https://vulnona.com/game/map/")))
+        elif getattr(self, "data_update", ""):
+            self.act_update = menu.addAction(f"Update quest data: new from {self.data_update[:10]}",
+                                             self.run_data_update)
+        if self.extras:
+            menu.addSeparator()
+            self.extras.add_menu(menu)
         menu.addSeparator()
         menu.addAction("Quit", self.qapp.quit)
         self.menu = menu  # keep a reference
         self.tray.setContextMenu(menu)
+        self._sync_panel()
+
+    def _after_start(self) -> None:
+        """Once running: show what an update brought, and bring an old desktop shortcut up to date."""
+        notes_file = C.DATA_DIR / "update_notes.json"
+        try:
+            info = json.loads(notes_file.read_text(encoding="utf-8"))
+            notes_file.unlink()
+            log.info("Updated to %s: %s", info.get("version"), info.get("notes"))
+            self._notify(f"Updated to {info.get('version')}", (info.get("notes") or "")[:240])
+        except (OSError, ValueError):
+            pass
+        if gamelaunch.old_style_shortcut() is not None:
+            def renew():
+                try:
+                    gamelaunch.create_shortcut(C.ROOT)
+                    log.info("Desktop shortcut updated: it now starts without a console window")
+                except Exception as e:
+                    log.warning("Couldn't update the desktop shortcut: %s", e)
+            threading.Thread(target=renew, name="shortcut", daemon=True).start()
+
+    # ---------- control panel ----------
+    def open_panel(self, page: str | None = None) -> None:
+        if self.panel is None:
+            self.panel = ControlPanel(self)
+        self.panel.bring_up(page)
+
+    def _sync_panel(self) -> None:
+        if getattr(self, "panel", None) is not None:
+            self.panel.sync()
+
+    def _on_tray_activated(self, reason) -> None:
+        if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):
+            self.open_panel()
 
     def toggle_overlay(self) -> None:
         self.act_show.setChecked(self.overlay.user_hidden)
@@ -1196,6 +1140,7 @@ class App:
         self.overlay.update()
         self.map_overlay.user_hidden = not on
         self.map_overlay.set_state(self.map_overlay.state)
+        self._sync_panel()
 
     def set_nesting_mode(self, on: bool) -> None:
         """Tray: show every spawn of the nest materials, in their item colours."""
@@ -1207,6 +1152,10 @@ class App:
         focus (a click on another screen, then back to the game with a controller)."""
         self.cfg["stay_when_game_visible"] = bool(on)  # both workers read this live
         self._save_cfg_key("stay_when_game_visible", bool(on))
+
+    def set_open_panel_at_start(self, on: bool) -> None:
+        self.cfg["open_panel_at_start"] = bool(on)
+        self._save_cfg_key("open_panel_at_start", bool(on))
 
     def set_hide_underwater(self, on: bool) -> None:
         """Tray: hide quest and Hoard items too deep to reach without diving."""
@@ -1223,20 +1172,25 @@ class App:
         self.restart()
 
     def set_layers(self, kinds: list[str], on: bool) -> None:
-        """Tray "Food": show or hide food kinds (one item, or a whole group with "All ...")."""
+        """Food: show or hide food kinds (one item, or a whole group). Applied live: the tracker loads
+        them again, nothing restarts."""
         layers = [k for k in (self.cfg.get("layers") or []) if k not in kinds] + (list(kinds) if on else [])
         self.cfg["layers"] = layers
         self._save_cfg_key("layers", layers)
-        self.restart()
+        if self.tracker:
+            self.tracker.reload_layers()
+        QTimer.singleShot(0, self._build_menu)  # not while the clicked switch's own signal is running
 
     def set_layer(self, kind: str, on: bool) -> None:
         self.set_layers([kind], on)
 
     def set_fresh_water(self, on: bool) -> None:
-        """Tray "Food > Fresh water": blue areas on the minimap and the in-game map."""
+        """Fresh water: blue areas on the minimap and the in-game map. Applied live, like food."""
         self.cfg["fresh_water"] = on
         self._save_cfg_key("fresh_water", on)
-        self.restart()
+        if self.tracker:
+            self.tracker.reload_layers()
+        QTimer.singleShot(0, self._build_menu)
 
     def _apply_fish_buffs(self) -> None:
         notes = fishbuffs.notes(self.cfg.get("fish_buffs") or [])
@@ -1261,8 +1215,8 @@ class App:
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(fishbuffs.path())))
         self.tray.showMessage(
             "PoT Quest Overlay",
-            "Fill in \"amount\" (e.g. \"+20%\") and \"duration\" (e.g. \"2 min\") for each fish, save, then pick "
-            "\"Reload config and quests\" from this menu.",
+            "Fill in \"amount\" (e.g. \"+20%\") and \"duration\" (e.g. \"2 min\") for each fish, save, then "
+            "click Reload in the control panel's Settings.",
             QSystemTrayIcon.Information, 8000)
 
     def set_speed(self, minimap_fps: float, map_fps: float) -> None:
@@ -1277,8 +1231,7 @@ class App:
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(C.CONFIG_PATH)))
         self.tray.showMessage(
             "PoT Quest Overlay",
-            "Change \"tracking_fps\" (minimap) and \"map_screen_fps\" (in-game map), save, then pick "
-            "\"Reload config and quests\" from this menu.",
+            "Change any setting, save, then click Reload in the control panel's Settings.",
             QSystemTrayIcon.Information, 8000)
 
     def set_show_all(self, on: bool) -> None:
@@ -1293,6 +1246,7 @@ class App:
     def set_map(self, name: str) -> None:
         self.cfg["active_map"] = name
         self._save_cfg_key("active_map", name)
+        QTimer.singleShot(0, self._build_menu)
         db = self.db = load_db(name)
         self.active = []
         if self.tracker:
@@ -1330,7 +1284,19 @@ class App:
         self.proc = QProcess()
         self.proc.setWorkingDirectory(str(C.ROOT))
         self.proc.finished.connect(lambda *_: self.restart())
-        self.proc.start(sys.executable, ["-m", module])
+        self.proc.start(*C.module_command(module))
+
+    def make_start_menu_shortcut(self) -> None:
+        """Settings: a Start menu entry that starts the overlay on its own."""
+        try:
+            lnk = gamelaunch.create_start_menu_shortcut(C.ROOT)
+        except Exception as e:
+            QMessageBox.warning(None, "PoT Quest Overlay", f"Couldn't create the Start menu shortcut:\n{e}")
+            return
+        log.info("Start menu shortcut made: %s", lnk)
+        self.tray.showMessage("PoT Quest Overlay", f"'{lnk.stem}' is in your Start menu (search \"PoT\"). "
+                              "Right-click it there to pin it to Start or the taskbar.",
+                              QSystemTrayIcon.Information, 8000)
 
     def make_game_shortcut(self) -> None:
         """Tray: a desktop shortcut that opens the Alderon launcher and this overlay together."""
@@ -1349,32 +1315,93 @@ class App:
 
     def shutdown(self) -> None:
         self.stop_workers()
+        for w in getattr(self, "_stragglers", []):
+            if not w.wait(15000):  # last resort, so quitting can't crash: it's ending anyway
+                log.warning("A worker didn't stop; ending it")
+                w.terminate()
+                w.wait(2000)
+        self._stragglers = []
         for hk in (self.hotkey, self.refresh_hotkey):
             if hk:
                 hk.stop()
         if self.extras:
             self.extras.stop()
         self.tray.hide()
+        if self.panel is not None:
+            # Destroy the window now, while Qt is still up: left to Python's own shutdown it would be
+            # destroyed after Qt, which makes Qt abort (exit code 0xC0000409, and run.bat then pauses).
+            self.panel.dispose()
+            shiboken6.delete(self.panel)
+            self.panel = None
+
+
+def _version() -> str:
+    try:
+        return (C.ROOT / "VERSION").read_text(encoding="utf-8").strip()
+    except OSError:
+        return "?"
+
+
+def download_maps() -> bool:
+    """First start (the exe edition has no setup.bat): the map images from Potservers, ~21 MB."""
+    from PySide6.QtWidgets import QProgressDialog
+
+    from tools import fetch_potservers
+    log.info("No map images yet: downloading them from Potservers")
+    dlg = QProgressDialog("Downloading the map images from Potservers (about 21 MB, only this once)…",
+                          "", 0, 0)
+    dlg.setWindowTitle("PoT Quest Overlay")
+    dlg.setCancelButton(None)
+    dlg.setMinimumWidth(420)
+    dlg.setMinimumDuration(0)
+    dlg.show()
+    problem: list[str] = []
+
+    def run():
+        try:
+            for name in fetch_potservers.MAPS:
+                fetch_potservers.fetch_map(name, False)
+        except Exception as e:
+            problem.append(str(e))
+            log.exception("Couldn't download the map images")
+    t = threading.Thread(target=run, name="map-download", daemon=True)
+    t.start()
+    while t.is_alive():
+        QApplication.processEvents()
+        t.join(0.05)
+    dlg.close()
+    if problem or not C.list_maps():
+        QMessageBox.warning(
+            None, "PoT Quest Overlay",
+            "Couldn't download the map images from Potservers"
+            + (f" ({problem[0]})" if problem else "") + f".\n\nThey go in {C.MAPS_DIR}.\n"
+            "Check your internet connection and start the overlay again.")
+        return False
+    return True
 
 
 def main() -> int:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    applog.setup()  # data/overlay.log and the control panel's Log page (there may be no console)
+    log.info("PoT Quest Overlay %s starting%s", _version(), " (with the game)" if "--with-game" in sys.argv else "")
     # Create Qt before anything else touches the screen: Qt sets the process's DPI awareness
     # (per-monitor v2), and Windows only allows that once. Setting it earlier ourselves made Qt
     # print "SetProcessDpiAwarenessContext() failed: Access is denied".
+    appicon.set_app_id()  # before any window: the taskbar then shows our icon, not Python's
     qapp = QApplication(sys.argv)
     qapp.setQuitOnLastWindowClosed(False)
+    appicon.apply(qapp)
     cfg = C.load_config()
+    if C.FROZEN:  # exe edition: update itself first (the Python edition's launcher does that before starting)
+        from . import exe_update
+        exe_update.clean_up()
+        if exe_update.run_update_ui(cfg, _version(), sys.argv[1:]):
+            return 0  # the new version takes over
     # OpenCV uses every core by default; the game needs them more than we do.
     import cv2
 
     cv2.setNumThreads(int(cfg["cpu_threads"]))
-    if not C.list_maps():
-        QMessageBox.information(
-            None, "PoT Quest Overlay",
-            f"No map images found in\n{C.MAPS_DIR}\n\nRun setup.bat to download them.",
-        )
-        return 1
+    if not C.list_maps() and not download_maps():
+        return 2  # explained already: the launcher shows nothing more
     # Screen positions are worked out for any resolution (C.apply_layout, in App).
     # --with-game (the "Path of Titans + Overlay" desktop shortcut): open the Alderon launcher,
     # wait for the game without capturing the screen, and quit when the game closes.

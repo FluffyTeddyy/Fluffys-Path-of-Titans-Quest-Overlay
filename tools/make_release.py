@@ -1,6 +1,8 @@
-"""Build the release zip that goes on GitHub (maintainer tool; tools.publish_release runs it).
+"""Build the Python edition's release zip (maintainer tool; tools.publish_release runs it).
 
-    python -m tools.make_release        # -> dist/PoT-Quest-Overlay-<version>.zip
+    python -m tools.make_release        # -> dist/PoT-Quest-Overlay-<version>-Python.zip
+
+A release also carries the exe edition's zip, built by tools/build_exe.py.
 
 Left out (rebuilt by setup.bat on the other PC): .venv, .cache, map images, raw Potservers data.
 Also left out: tests (their screenshots show your game, chat names included), debug images,
@@ -23,6 +25,7 @@ TOP = "pot-quest-overlay"  # folder name inside the zip
 
 INCLUDE = [
     "potoverlay/*.py",
+    "potoverlay/assets/*.ico",  # the icon for shortcuts
     "tools/*.py",
     "setup.bat", "run.bat", "calibrate.bat", "quest-editor.bat", "test-match.bat", "update-data.bat",
     # No config.json: yours holds your own choices (and calibrations); friends start from the
@@ -36,7 +39,8 @@ INCLUDE = [
     "data/underwater/*.json",
     "data/maps/PUT_MAPS_HERE.txt",
 ]
-EXCLUDE_NAMES = {"make_release.py", "publish_release.py"}  # maintainer tools, not for players
+EXCLUDE_NAMES = {"make_release.py", "publish_release.py", "build_exe.py"}  # maintainer tools, not for players
+ZIP_SUFFIX = "-Python.zip"  # the exe edition's zip ends in -Windows.zip (tools/build_exe.py)
 
 
 def git_ignored(paths: list[Path]) -> set[Path]:
@@ -62,6 +66,10 @@ def files() -> list[Path]:
     return [p for p in out if p not in ignored]
 
 
+def zip_path(version: str) -> Path:
+    return ROOT / "dist" / f"PoT-Quest-Overlay-{version}{ZIP_SUFFIX}"
+
+
 def main() -> int:
     picked = files()
     missing = [p for p in ("potoverlay/app.py", "setup.bat", "run.bat", "data/quests/riparia.json")
@@ -73,7 +81,7 @@ def main() -> int:
     dist.mkdir(exist_ok=True)
     version = (ROOT / "VERSION").read_text(encoding="utf-8").strip() if (ROOT / "VERSION").exists() else \
         f"{datetime.date.today():%Y-%m-%d}"
-    out = dist / f"PoT-Quest-Overlay-{version}.zip"
+    out = zip_path(version)
     rels = [p.relative_to(ROOT).as_posix() for p in picked]
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         for p, rel in zip(picked, rels):
