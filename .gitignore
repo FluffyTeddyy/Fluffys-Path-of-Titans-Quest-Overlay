@@ -22,6 +22,7 @@ data/calibration.png
 data/locator_debug.png
 data/preview.png
 data/map_probe_*
+.claude/
 
 # Test screenshots and OCR reads show your game, chat and other players' names
 tests/fixtures/
