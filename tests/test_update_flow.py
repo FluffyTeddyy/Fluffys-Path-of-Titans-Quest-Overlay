@@ -59,7 +59,8 @@ def run(app_cls, qapp, outcome: str, trigger: str = "menu", auto: bool = True) -
     app.open_panel()  # progress shows on its Home page
     notes: list[tuple[str, str]] = []
     app._notify = lambda title, text, is_update=False: notes.append((title, text))
-    app.UPDATE_ARGS = [str(fake), str(tmp / "quests" / "riparia.json"), outcome]
+    real_command = C.module_command  # the update runs the fake updater instead of the real one
+    C.module_command = lambda *a: (sys.executable, [str(fake), str(tmp / "quests" / "riparia.json"), outcome])
     app.cfg["auto_update_data"] = auto
     tracker_before = app.tracker
     if trigger == "menu":
@@ -81,6 +82,7 @@ def run(app_cls, qapp, outcome: str, trigger: str = "menu", auto: bool = True) -
     app.panel.sync_live()
     final = f"{app.panel.data_btn.text()} ({'enabled' if app.panel.data_btn.isEnabled() else 'disabled'})"
     result = (notes, menu_texts, tracker_alive, final, app.tracker is not tracker_before)
+    C.module_command = real_command
     app.shutdown()
     return result
 

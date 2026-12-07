@@ -28,8 +28,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-# The exe edition keeps its files next to PoTQuestOverlay.exe (see potoverlay/config.py).
-ROOT = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parent.parent  # (the exe edition's updater passes its own folders)
 VERSION_FILE = ROOT / "VERSION"
 MANIFEST = ROOT / "MANIFEST.txt"   # the files the installed version shipped (written by make_release)
 HEADERS = {"User-Agent": "pot-quest-overlay-updater", "Accept": "application/vnd.github+json"}
@@ -37,7 +36,7 @@ TIMEOUT = 6
 # Never overwritten or removed by an update, even if a release happened to contain them.
 KEEP = ("config.json", ".venv/", ".cache/", "data/maps/", "data/potservers/", "data/vulnona/",
         "data/quest_log.txt", "data/fish_buffs.json", "data/overlay.log", "data/overlay-crash.log",
-        "data/update_notes.json", "dist/")
+        "data/update_notes.json", "dist/")  # (config.UPDATE_NOTES)
 
 
 def repo() -> str:
@@ -45,6 +44,14 @@ def repo() -> str:
     sys.path.insert(0, str(ROOT))
     from potoverlay import config as C
     return getattr(C, "UPDATE_REPO", "")
+
+
+def write_notes(folder: Path, rel: dict) -> None:
+    """What the release brought, for the overlay to show once it runs ("Updated to ...")."""
+    from potoverlay import config as C
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / C.UPDATE_NOTES).write_text(json.dumps({"version": rel["version"], "notes": rel["notes"] or ""}),
+                                         encoding="utf-8")
 
 
 def local_version() -> str:
@@ -228,8 +235,7 @@ def update(check_only: bool) -> int:
         print("Downloading and installing it...", flush=True)
         install(rel["zip_url"], rel["version"])
         try:  # the overlay shows these once ("Updated to ..."), as there may be no console to read them
-            (ROOT / "data" / "update_notes.json").write_text(
-                json.dumps({"version": rel["version"], "notes": rel["notes"] or ""}), encoding="utf-8")
+            write_notes(ROOT / "data", rel)
         except OSError:
             pass
     except Exception as e:  # never stop the overlay from starting

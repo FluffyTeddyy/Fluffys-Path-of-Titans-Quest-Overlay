@@ -773,6 +773,12 @@ class App:
         self.extras = local_extras.Extras(self) if local_extras else None
         self.panel: ControlPanel | None = None
         self.map_screen_open = False
+        self._stragglers: list = []  # old workers still finishing after a restart
+        self.data_update: str = ""   # Potservers' newer quest data date, if any
+        self._update_proc: QProcess | None = None
+        self._update_progress = ""
+        self._update_last_line = ""
+        self._update_before: set = set()
         self._build_menu()
         self.tray.show()
 
@@ -819,11 +825,6 @@ class App:
         QTimer.singleShot(1500, self._after_start)
 
         # Newer quest data out (e.g. after a game patch)? One quick request, in the background.
-        self.data_update: str = ""   # Potservers' newer data date, if any
-        self._update_proc: QProcess | None = None
-        self._update_progress = ""
-        self._update_last_line = ""
-        self._update_before: set = set()
         self._msg_is_update = False
         self.tray.messageClicked.connect(self._on_message_clicked)
         self.updater = UpdateChecker()
@@ -890,7 +891,7 @@ class App:
                 if not wkr.wait(5000):
                     # Still busy (e.g. Windows' OCR engine starting up, which can't be interrupted).
                     # Keep hold of it until it ends: a thread thrown away while running makes Qt abort.
-                    self._stragglers = [w for w in getattr(self, "_stragglers", []) if w.isRunning()] + [wkr]
+                    self._stragglers = [w for w in self._stragglers if w.isRunning()] + [wkr]
                     if wkr is self.tracker:
                         self._locators = {}  # don't share its maps with the next one
                 elif wkr is self.tracker and wkr.maps is not None:
@@ -954,7 +955,6 @@ class App:
             self.run_data_update()
 
     UPDATE_MODULE = ("tools.fetch_potservers", "--refresh")
-    UPDATE_ARGS: list[str] | None = None  # tests: run these with this Python instead
 
     def run_data_update(self, auto: bool = False) -> None:
         """Update the quest data invisibly in the background. The overlay keeps running on the
@@ -971,10 +971,7 @@ class App:
         p.readyReadStandardOutput.connect(self._on_update_output)
         p.finished.connect(self._on_update_finished)
         self._update_proc = p
-        if self.UPDATE_ARGS:
-            p.start(sys.executable, self.UPDATE_ARGS)
-        else:
-            p.start(*C.module_command(*self.UPDATE_MODULE))
+        p.start(*C.module_command(*self.UPDATE_MODULE))
         self._build_menu()
         if auto:
             when = f" ({self.data_update[:10]})" if self.data_update else ""
@@ -1084,10 +1081,10 @@ class App:
         menu.addAction(f"Refresh quests and map now ({self.cfg.get('refresh_hotkey') or 'no hotkey'})",
                        self.refresh_quests)
         self.act_update = None
-        if getattr(self, "_update_proc", None) is not None:
+        if self._update_proc is not None:
             self.act_update = menu.addAction(self._update_text())
             self.act_update.setEnabled(False)
-        elif getattr(self, "data_update", ""):
+        elif self.data_update:
             self.act_update = menu.addAction(f"Update quest data: new from {self.data_update[:10]}",
                                              self.run_data_update)
         if self.extras:
@@ -1101,7 +1098,7 @@ class App:
 
     def _after_start(self) -> None:
         """Once running: show what an update brought, and bring an old desktop shortcut up to date."""
-        notes_file = C.DATA_DIR / "update_notes.json"
+        notes_file = C.DATA_DIR / C.UPDATE_NOTES
         try:
             info = json.loads(notes_file.read_text(encoding="utf-8"))
             notes_file.unlink()
@@ -1125,7 +1122,7 @@ class App:
         self.panel.bring_up(page)
 
     def _sync_panel(self) -> None:
-        if getattr(self, "panel", None) is not None:
+        if self.panel is not None:
             self.panel.sync()
 
     def _on_tray_activated(self, reason) -> None:
@@ -1177,9 +1174,7 @@ class App:
         layers = [k for k in (self.cfg.get("layers") or []) if k not in kinds] + (list(kinds) if on else [])
         self.cfg["layers"] = layers
         self._save_cfg_key("layers", layers)
-        if self.tracker:
-            self.tracker.reload_layers()
-        QTimer.singleShot(0, self._build_menu)  # not while the clicked switch's own signal is running
+        self._layers_changed()
 
     def set_layer(self, kind: str, on: bool) -> None:
         self.set_layers([kind], on)
@@ -1188,9 +1183,12 @@ class App:
         """Fresh water: blue areas on the minimap and the in-game map. Applied live, like food."""
         self.cfg["fresh_water"] = on
         self._save_cfg_key("fresh_water", on)
+        self._layers_changed()
+
+    def _layers_changed(self) -> None:
         if self.tracker:
             self.tracker.reload_layers()
-        QTimer.singleShot(0, self._build_menu)
+        QTimer.singleShot(0, self._build_menu)  # not while the clicked switch's own signal is running
 
     def _apply_fish_buffs(self) -> None:
         notes = fishbuffs.notes(self.cfg.get("fish_buffs") or [])
@@ -1315,7 +1313,7 @@ class App:
 
     def shutdown(self) -> None:
         self.stop_workers()
-        for w in getattr(self, "_stragglers", []):
+        for w in self._stragglers:
             if not w.wait(15000):  # last resort, so quitting can't crash: it's ending anyway
                 log.warning("A worker didn't stop; ending it")
                 w.terminate()
@@ -1333,13 +1331,6 @@ class App:
             self.panel.dispose()
             shiboken6.delete(self.panel)
             self.panel = None
-
-
-def _version() -> str:
-    try:
-        return (C.ROOT / "VERSION").read_text(encoding="utf-8").strip()
-    except OSError:
-        return "?"
 
 
 def download_maps() -> bool:
@@ -1381,8 +1372,12 @@ def download_maps() -> bool:
 
 
 def main() -> int:
+    from . import exe_update
+    # Restarted after an update couldn't be installed: don't download it again straight away.
+    skip_update = exe_update.SKIP_FLAG in sys.argv
+    sys.argv = [a for a in sys.argv if a != exe_update.SKIP_FLAG]
     applog.setup()  # data/overlay.log and the control panel's Log page (there may be no console)
-    log.info("PoT Quest Overlay %s starting%s", _version(), " (with the game)" if "--with-game" in sys.argv else "")
+    log.info("PoT Quest Overlay %s starting%s", C.app_version(), " (with the game)" if "--with-game" in sys.argv else "")
     # Create Qt before anything else touches the screen: Qt sets the process's DPI awareness
     # (per-monitor v2), and Windows only allows that once. Setting it earlier ourselves made Qt
     # print "SetProcessDpiAwarenessContext() failed: Access is denied".
@@ -1392,9 +1387,10 @@ def main() -> int:
     appicon.apply(qapp)
     cfg = C.load_config()
     if C.FROZEN:  # exe edition: update itself first (the Python edition's launcher does that before starting)
-        from . import exe_update
         exe_update.clean_up()
-        if exe_update.run_update_ui(cfg, _version(), sys.argv[1:]):
+        if skip_update:
+            log.info("The update couldn't be installed last time: no update check this start")
+        elif exe_update.run_update_ui(cfg, C.app_version(), sys.argv[1:]):
             return 0  # the new version takes over
     # OpenCV uses every core by default; the game needs them more than we do.
     import cv2

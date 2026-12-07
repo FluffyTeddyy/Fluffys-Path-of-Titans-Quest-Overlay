@@ -212,6 +212,90 @@ def test_finish_update() -> None:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_failed_install() -> None:
+    print("an update that can't be installed (e.g. another copy still running)")
+    tmp = Path(tempfile.mkdtemp(prefix="potoverlay_exeupd_"))
+    real = (X.app_dir, X._wait_for_exit, X.subprocess.Popen, X._message, X.swap)
+    started, boxes = [], []
+    try:
+        X._wait_for_exit = lambda pid, timeout_s=60: None
+        X.subprocess.Popen = lambda cmd, **kw: started.append(cmd)
+
+        def setup(old_version: str) -> tuple[Path, Path]:
+            root = make_app(tmp / old_version, old_version, "old")
+            new = make_app(root / "_update" / "pot-quest-overlay", "9.0.0", "new")
+            X.app_dir = lambda: new
+            return root, new
+
+        def locked(new_dir, exe):
+            raise PermissionError("_internal is in use")
+
+        # Cancel, from a version that knows --skip-update: it starts without checking again
+        root, _ = setup("1.2.1")
+        X.swap = locked
+        X._message = lambda text, flags: boxes.append(text) or 2  # IDCANCEL
+        code = X.finish_update([str(root / C.EXE_NAME), "4242", "--with-game"])
+        check("cancelled: the current version starts with --skip-update",
+              code == 1 and started == [[str(root / C.EXE_NAME), X.SKIP_FLAG, "--with-game"]], str(started))
+        check("...after a message that says how to fix it", len(boxes) == 1 and "Retry" in boxes[0])
+
+        # Cancel, from 1.2.0 (it would download the same update again at once): not restarted
+        started.clear()
+        root, _ = setup("1.2.0")
+        X.finish_update([str(root / C.EXE_NAME), "4242"])
+        check("cancelled, old version 1.2.0: not restarted (no update loop)", started == [], str(started))
+
+        # Retry after closing the other copy: installed
+        started.clear()
+        root, new = setup("1.2.2")
+        tries = []
+
+        def locked_once(new_dir, exe):
+            tries.append(1)
+            if len(tries) == 1:
+                raise PermissionError("_internal is in use")
+            real[4](new_dir, exe)
+        X.swap = locked_once
+        X._message = lambda text, flags: X.IDRETRY
+        code = X.finish_update([str(root / C.EXE_NAME), "4242"])
+        check("retry: installed and started normally", code == 0 and len(tries) == 2
+              and (root / C.EXE_NAME).read_text() == "new" and started == [[str(root / C.EXE_NAME)]], str(started))
+
+        # A rollback that couldn't put the exe back: it comes back from its .old copy
+        root = make_app(tmp / "repair", "1.2.1", "old")
+        (root / C.EXE_NAME).rename(root / (C.EXE_NAME + ".old"))
+        X._repair(root / C.EXE_NAME)
+        check("a missing exe is put back from its .old copy", (root / C.EXE_NAME).read_text() == "old")
+
+        # Starting fails (the exe is gone): a message, not a crash
+        boxes.clear()
+        X._message = lambda text, flags: boxes.append(text) or 1
+
+        def no_exe(cmd, **kw):
+            raise FileNotFoundError(cmd[0])
+        X.subprocess.Popen = no_exe
+        X._start(tmp / "nowhere" / C.EXE_NAME, [], tmp)
+        check("an exe that can't be started: a message instead of a crash",
+              len(boxes) == 1 and "Couldn't start" in boxes[0])
+    finally:
+        X.app_dir, X._wait_for_exit, X.subprocess.Popen, X._message, X.swap = real
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_update_waits_for_clean_up() -> None:
+    print("a new update waits for the last one's clean-up")
+    tmp = Path(tempfile.mkdtemp(prefix="potoverlay_exeupd_"))
+    try:
+        (tmp / "_update" / "pot-quest-overlay").mkdir(parents=True)
+        (tmp / "_update.zip").write_text("old", encoding="utf-8")
+        X.clean_up(tmp)
+        check("wait_for_clean_up returns once it's done", X.wait_for_clean_up(15) and X.leftovers(tmp) == [])
+        X._cleanup = None
+        check("...and right away when there was nothing to clean", X.wait_for_clean_up(0))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def make_build(folder: Path, version: str, libs: dict[str, str], quests: str) -> Path:
     """A fake exe build: exe, VERSION, _internal libraries, data."""
     make_app(folder, version, f"exe {version}")
@@ -365,6 +449,8 @@ if __name__ == "__main__":
     test_unpack()
     test_swap_rollback()
     test_finish_update()
+    test_failed_install()
+    test_update_waits_for_clean_up()
     test_small_update()
     test_exe_mode()
     test_local_only_kept_out()

@@ -20,17 +20,16 @@ the build stops if one got in anyway.
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import shutil
 import subprocess
-import urllib.request
 import sys
 import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+from potoverlay import exe_update  # noqa: E402
 from potoverlay.config import EXE_NAME  # noqa: E402
 from tools import make_release, self_update, trim_install  # noqa: E402
 
@@ -194,17 +193,10 @@ def folder_size(p: Path) -> int:
     return sum(f.stat().st_size for f in p.rglob("*") if f.is_file())
 
 
-def sha256(p: Path) -> str:
-    h = hashlib.sha256()
-    with open(p, "rb") as f:
-        while chunk := f.read(1 << 20):
-            h.update(chunk)
-    return h.hexdigest()
-
-
 def fingerprints(app: Path) -> dict[str, list]:
-    """{"_internal/cv2/...": [size, sha256], ...} for every file of the build."""
-    return {p.relative_to(app).as_posix(): [p.stat().st_size, sha256(p)]
+    """{"_internal/cv2/...": [size, sha256], ...} for every file of the build (the same hash the
+    installed exe checks its files with)."""
+    return {p.relative_to(app).as_posix(): [p.stat().st_size, exe_update.sha256(p)]
             for p in sorted(app.rglob("*")) if p.is_file()}
 
 
@@ -215,10 +207,7 @@ def previous_files() -> dict | None:
         rel = self_update.latest(UPDATE_REPO)
         if not rel or not rel.get("files_url"):
             return None
-        req = urllib.request.Request(rel["files_url"], headers={**self_update.HEADERS,
-                                                                "Accept": "application/octet-stream"})
-        with urllib.request.urlopen(req, timeout=30) as r:
-            return json.loads(r.read().decode("utf-8")).get("files")
+        return exe_update.fetch_file_list(rel["files_url"])["files"]
     except Exception as e:
         print(f"(No file list from the last release: {e}. The update zip holds the exe and data only.)", flush=True)
         return None

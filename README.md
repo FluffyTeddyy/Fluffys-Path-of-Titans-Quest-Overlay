@@ -5,8 +5,10 @@
 <h1 align="center">Path of Titans Quest Overlay</h1>
 
 <p align="center">
-  <b>See where your quest items are.</b> A free Windows overlay for <b>Path of Titans</b> that marks quest items, food, fresh water and nest materials on your <b>minimap</b> and the <b>in-game map</b>.
+  <b>Path of Titans Quest Overlay shows where your quest items are.</b> It's a free Windows overlay that marks quest items, food, fresh water and nest materials on your <b>minimap</b> and the <b>in-game map</b>.
 </p>
+
+<p align="center"><sub>Latest version: 1.2.1, released December 2026</sub></p>
 
 <p align="center">
   <a href="https://github.com/FluffyTeddyy/Fluffys-Path-of-Titans-Quest-Overlay/releases/latest"><img alt="Download the latest version" src="https://img.shields.io/github/v/release/FluffyTeddyy/Fluffys-Path-of-Titans-Quest-Overlay?label=download&style=for-the-badge&color=d9b978"></a>
@@ -17,16 +19,16 @@
 <p align="center">
   <a href="https://github.com/FluffyTeddyy/Fluffys-Path-of-Titans-Quest-Overlay/releases/latest"><b>⬇ Download</b></a> ·
   <a href="#install-in-2-minutes">Install</a> ·
-  <a href="#features">Features</a> ·
+  <a href="#what-it-shows">What it shows</a> ·
   <a href="#faq">FAQ</a> ·
   <a href="docs/GUIDE.md">Full guide</a>
 </p>
 
 ---
 
-Tired of alt-tabbing to a wiki map to find 15 Milk Caps or 20 Cicada Molts? The overlay reads your quest list, works out where you are from the minimap, and puts a marker on every spawn of the items you still need, in the colour of the item. No setup, no typing in quest names: take a quest in game and its markers appear.
+Tired of alt-tabbing to a wiki map to find 15 Milk Caps or 20 Cicada Molts? The overlay reads your quest list, works out where you are from the minimap, and puts a marker on every spawn of the items you still need, in the colour of the item. No setup, no typing in quest names: take a quest in game and its markers appear. It knows the gathering items quests ask for, such as Flowers, Lake Sponge, Branches, Clams, Turtle Shells, Lakeweed, Starfish, Pinecones, Milk Cap Mushrooms, Bloodstones and Cicada Molts, plus delivery points and places to explore.
 
-## Features
+## What it shows
 
 ### Quest markers on the minimap
 
@@ -68,11 +70,11 @@ Every spawn of the seven nest materials (bones, branches, kelp, mud, reeds, rock
 Click the overlay's icon in the system tray for the control panel: what it's doing right now, your active quests with their marker colours, and every option on its own page (quests, food & water, fish buffs, map, settings).
 
 <p align="center">
-  <img src="docs/images/panel-home.png" alt="Control panel Home page: tracking you on Riparia, active quests with their marker colours, quick switches" width="49%">
+  <img src="docs/images/panel-home.png" alt="Control panel Home page: tracking you on Riparia, with the map, your quests in their marker colours and quick switches" width="49%">
   <img src="docs/images/panel-food.png" alt="Control panel Food & water page: fresh water switch and food groups with an item chip each" width="49%">
 </p>
 
-### And more
+### Maps, updates and other options
 
 - **All three official maps**: Riparia, Gondwa and Panjura, detected automatically.
 - **Any resolution** (1080p, 1200p, 1440p, 4K) and the game's HUD Scale setting, no calibration needed.
@@ -88,7 +90,7 @@ Click the overlay's icon in the system tray for the control panel: what it's doi
 2. Open the `pot-quest-overlay` folder and double-click **`PoTQuestOverlay.exe`**. Nothing to install: the first start downloads the map images (about 21 MB, once), then the control panel opens. Keep the `_internal` folder next to the exe; the overlay needs it.
 3. In Path of Titans, use **Windowed Fullscreen** (borderless). Play.
 
-Windows may show *"Windows protected your PC"* the first time, as it does for any new app that isn't signed: click **More info → Run anyway** (see the [FAQ](#faq)).
+Windows shows *"Windows protected your PC"* the first time, as it does for any new app that isn't signed: click **More info → Run anyway** (see the [FAQ](#faq)).
 
 <details>
 <summary>Prefer to run the Python code yourself?</summary>

@@ -18,7 +18,6 @@ from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPen, QPixmap
 log = logging.getLogger(__name__)
 APP_ID = "FluffyTeddyy.PathOfTitansQuestOverlay"
 SIZES = (16, 20, 24, 32, 40, 48, 64, 128, 256)  # drawn at each size Windows asks for: crisp everywhere
-ICO_SIZES = (16, 20, 24, 32, 40, 48, 64, 128, 256)
 ICO_PATH = Path(__file__).resolve().parent / "assets" / "icon.ico"
 
 
@@ -47,7 +46,7 @@ def make_icon() -> QIcon:
 def ico_bytes() -> bytes:
     """A Windows .ico with every size (PNG images inside, as Windows Vista and later read them)."""
     pngs = []
-    for s in ICO_SIZES:
+    for s in SIZES:
         buf = QBuffer()
         buf.open(QIODevice.WriteOnly)
         _draw(s).save(buf, "PNG")

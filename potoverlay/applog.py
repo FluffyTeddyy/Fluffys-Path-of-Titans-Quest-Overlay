@@ -18,7 +18,6 @@ from . import config as C
 
 FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
 DATEFMT = "%Y-%m-%d %H:%M:%S"
-_recent: deque[str] = deque(maxlen=3000)
 _listeners: list = []
 _lock = threading.Lock()
 _fault_file = None
@@ -34,8 +33,8 @@ def crash_path() -> Path:
     return C.DATA_DIR / "overlay-crash.log"
 
 
-class _Recent(logging.Handler):
-    """Keeps the latest lines in memory and passes each new one to the listeners (the Log page)."""
+class _ToListeners(logging.Handler):
+    """Passes each new line to the listeners (the Log page)."""
 
     def emit(self, record: logging.LogRecord) -> None:
         try:
@@ -43,7 +42,6 @@ class _Recent(logging.Handler):
         except Exception:
             return
         with _lock:
-            _recent.append(line)
             listeners = list(_listeners)
         for fn in listeners:
             try:
@@ -75,6 +73,17 @@ class _Writer:
         return False
 
 
+def _std_streams_to_log(name: str) -> None:
+    """No console (pythonw, the exe): prints and stderr become log lines."""
+    if sys.stdout is None:
+        sys.stdout = _Writer(logging.getLogger(name), logging.INFO)
+    if sys.stderr is None:
+        sys.stderr = _Writer(logging.getLogger(name), logging.ERROR)
+        # Logging reports a handler's own failure (log file locked while it's rotated...) on stderr,
+        # which is now the log: that report would fail again, endlessly. Logging's switch for it:
+        logging.raiseExceptions = False
+
+
 def setup(name: str = "overlay") -> None:
     """Log to data/overlay.log, to the console if there is one, and to the Log page."""
     global _fault_file
@@ -92,28 +101,20 @@ def setup(name: str = "overlay") -> None:
         root.addHandler(fh)
     except OSError:
         pass  # read-only folder: the Log page still works
-    rec = _Recent()
-    rec.setFormatter(fmt)
-    root.addHandler(rec)
+    live = _ToListeners()
+    live.setFormatter(fmt)
+    root.addHandler(live)
     if sys.stderr is not None:  # started from a console (python.exe): show it there too
         sh = logging.StreamHandler()
         sh.setFormatter(fmt)
         root.addHandler(sh)
-    if sys.stdout is None:
-        sys.stdout = _Writer(logging.getLogger(name), logging.INFO)
-    if sys.stderr is None:
-        sys.stderr = _Writer(logging.getLogger(name), logging.ERROR)
+    _std_streams_to_log(name)
     # A hard crash (in Qt, OpenCV...) leaves a stack trace instead of nothing.
     try:
         _fault_file = open(crash_path(), "a", encoding="utf-8")
         faulthandler.enable(file=_fault_file)
     except OSError:
         pass
-
-
-def recent() -> list[str]:
-    with _lock:
-        return list(_recent)
 
 
 def add_listener(fn) -> None:

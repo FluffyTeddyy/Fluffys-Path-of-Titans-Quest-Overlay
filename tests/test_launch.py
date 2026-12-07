@@ -6,6 +6,7 @@ the desktop shortcut, and run.bat. Nothing real is started: processes and messag
 from __future__ import annotations
 
 import logging
+import logging.handlers
 import os
 import subprocess
 import sys
@@ -105,6 +106,44 @@ def test_launcher() -> None:
     launch.subprocess.Popen = real_popen
 
 
+def test_log_errors_dont_loop() -> None:
+    """Without a console, stderr is the log: a handler that fails reports it on stderr, which must
+    not be logged again (it would fail again, endlessly)."""
+    print("a failing log handler")
+    from potoverlay import applog
+    calls = {"n": 0}
+
+    def failing(cls):
+        class Broken(cls):
+            def emit(self, record):
+                calls["n"] += 1
+                try:
+                    raise PermissionError("the log file is locked")
+                except PermissionError:
+                    self.handleError(record)
+        return Broken
+
+    logger = logging.getLogger("test.broken")
+    logger.propagate = False
+    real = (sys.stdout, sys.stderr, logging.raiseExceptions)
+    tmp = Path(tempfile.mkdtemp(prefix="potoverlay_logerr_"))
+    handler = failing(logging.handlers.RotatingFileHandler)(tmp / "x.log", delay=True)
+    logger.addHandler(handler)
+    try:
+        sys.stderr = None  # as under pythonw
+        applog._std_streams_to_log("test.broken")
+        logger.error("a line")
+        check("log file can't be written: its failure report isn't logged again", calls["n"] == 1,
+              f"{calls['n']} attempts")
+        logger.error("next line")
+        check("...and later lines are still tried", calls["n"] == 2, f"{calls['n']} attempts")
+    except RecursionError:
+        check("no endless loop", False, "RecursionError")
+    finally:
+        sys.stdout, sys.stderr, logging.raiseExceptions = real
+        logger.removeHandler(handler)
+
+
 def test_shortcut() -> None:
     print("desktop shortcut")
     from potoverlay import gamelaunch
@@ -143,7 +182,7 @@ def test_icon_file() -> None:
     data = appicon.ICO_PATH.read_bytes()
     n = struct.unpack_from("<HHH", data, 0)[2]
     sizes = sorted((struct.unpack_from("<B", data, 6 + 16 * i)[0] or 256) for i in range(n))
-    check("shipped icon.ico has every size", sizes == sorted(appicon.ICO_SIZES), str(sizes))
+    check("shipped icon.ico has every size", sizes == sorted(appicon.SIZES), str(sizes))
     check("...and is the current drawing", data == appicon.ico_bytes())
     from tools import make_release
     check("goes into the release zip", appicon.ICO_PATH in make_release.files())
@@ -160,6 +199,7 @@ def test_run_bat() -> None:
 
 if __name__ == "__main__":
     test_launcher()
+    test_log_errors_dont_loop()
     test_shortcut()
     test_icon_file()
     test_run_bat()

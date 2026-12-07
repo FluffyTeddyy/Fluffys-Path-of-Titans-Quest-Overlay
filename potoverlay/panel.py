@@ -6,10 +6,11 @@ only shows the state (App calls `sync` whenever something changes) and adds a li
 from __future__ import annotations
 
 import logging
+from functools import lru_cache
 
 import cv2
-from PySide6.QtCore import QObject, QPointF, QRectF, QSize, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QColor, QDesktopServices, QIcon, QImage, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (QAbstractButton, QApplication, QButtonGroup, QFrame, QGridLayout, QHBoxLayout,
                                QLabel, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QStackedWidget,
                                QVBoxLayout, QWidget)
@@ -29,29 +30,32 @@ PROJECT_URL = "https://github.com/FluffyTeddyy/Fluffys-Path-of-Titans-Quest-Over
 BG, SIDE, CARD, LINE = "#121418", "#0c0e11", "#1a1d23", "#2a2e36"
 TEXT, MUTED, ACCENT = "#ebe8e0", "#9aa0a9", "#d9b978"
 GOOD, WARN = "#6fcf7f", "#e8b04a"
+# Headings in Bahnschrift (comes with Windows 10 and 11): square, sign-like letters for a game tool.
+# Body text stays Segoe UI. Sizes: 22 pt titles, 16 brand, 13 headings, 10 body, 9 small print.
+DISPLAY = '"Bahnschrift SemiBold", "Segoe UI"'
 
 STYLE = f"""
 QWidget#panel {{ background: {BG}; }}
 QWidget {{ color: {TEXT}; font-family: "Segoe UI"; font-size: 10pt; }}
 QScrollArea, QScrollArea > QWidget > QWidget {{ background: transparent; border: none; }}
 QFrame#sidebar {{ background: {SIDE}; border-right: 1px solid {LINE}; }}
-QLabel#brand {{ font-size: 13pt; font-weight: 700; }}
-QLabel#brandsub {{ color: {ACCENT}; font-size: 8pt; font-weight: 600; letter-spacing: 2px; }}
-QLabel#version {{ color: {MUTED}; font-size: 8.5pt; }}
-QPushButton#nav {{ text-align: left; padding: 9px 14px; border: none; border-radius: 8px; color: {MUTED};
+QLabel#brand {{ font-family: {DISPLAY}; font-size: 16pt; }}
+QLabel#version {{ color: {MUTED}; font-size: 9pt; }}
+QPushButton#nav {{ text-align: left; padding: 9px 14px; border: none; border-radius: 6px; color: {MUTED};
                   font-size: 10.5pt; background: transparent; }}
 QPushButton#nav:hover {{ background: #171a1f; color: {TEXT}; }}
 QPushButton#nav:checked {{ background: #1d2026; color: {TEXT}; border-left: 3px solid {ACCENT}; }}
-QLabel#title {{ font-size: 18pt; font-weight: 700; }}
+QLabel#title {{ font-family: {DISPLAY}; font-size: 22pt; }}
 QLabel#subtitle {{ color: {MUTED}; }}
-QLabel#h2 {{ font-size: 11.5pt; font-weight: 700; }}
+QLabel#h2 {{ font-family: {DISPLAY}; font-size: 13pt; }}
 QLabel#muted {{ color: {MUTED}; }}
 QLabel#small {{ color: {MUTED}; font-size: 9pt; }}
-QFrame#card {{ background: {CARD}; border: 1px solid {LINE}; border-radius: 12px; }}
-QFrame#row {{ background: transparent; border: none; border-radius: 8px; }}
-QFrame#row:hover {{ background: #20242b; }}
-QFrame#sep {{ background: {LINE}; max-height: 1px; min-height: 1px; border: none; }}
-QPushButton {{ background: #262a32; border: 1px solid #343944; border-radius: 8px; padding: 7px 14px; }}
+QFrame#card {{ background: {CARD}; border: 1px solid {LINE}; border-radius: 10px; }}
+QFrame#section {{ background: transparent; border: none; border-top: 1px solid {LINE}; }}
+QFrame#row {{ background: transparent; border: none; border-radius: 6px; }}
+QFrame#row:hover {{ background: #1b1e24; }}
+QFrame#sep {{ background: #20242b; max-height: 1px; min-height: 1px; border: none; }}
+QPushButton {{ background: #262a32; border: 1px solid #343944; border-radius: 6px; padding: 7px 14px; }}
 QPushButton:hover {{ background: #2e333c; border-color: #434956; }}
 QPushButton:pressed {{ background: #23272e; }}
 QPushButton:disabled {{ color: #5d626b; background: #1d2026; border-color: #282c33; }}
@@ -59,26 +63,35 @@ QPushButton#primary {{ background: {ACCENT}; color: #16140f; border: none; font-
 QPushButton#primary:hover {{ background: #e6c88b; }}
 QPushButton#link {{ background: transparent; border: none; color: {ACCENT}; padding: 2px 0; text-align: left; }}
 QPushButton#link:hover {{ color: #f0d79e; text-decoration: underline; }}
-QPushButton#chip {{ background: #20242b; border: 1px solid #343944; border-radius: 15px; padding: 5px 12px 5px 8px;
+QPushButton#chip {{ background: #20242b; border: 1px solid #343944; border-radius: 15px; padding: 5px 10px 5px 8px;
                    color: {MUTED}; text-align: left; }}
 QPushButton#chip:hover {{ border-color: #4a505c; color: {TEXT}; }}
 QPushButton#chip:checked {{ background: #2d2a20; border: 1px solid {ACCENT}; color: {TEXT}; }}
 QPushButton#chip:disabled {{ color: #4f545c; border-color: #262a31; background: #1a1d22; }}
 QPushButton#seg {{ border-radius: 0; padding: 9px 10px; background: #20242b; border: 1px solid #343944; color: {MUTED}; }}
-QPushButton#seg[pos="first"] {{ border-top-left-radius: 8px; border-bottom-left-radius: 8px; }}
-QPushButton#seg[pos="last"] {{ border-top-right-radius: 8px; border-bottom-right-radius: 8px; }}
+QPushButton#seg[pos="first"] {{ border-top-left-radius: 6px; border-bottom-left-radius: 6px; }}
+QPushButton#seg[pos="last"] {{ border-top-right-radius: 6px; border-bottom-right-radius: 6px; }}
 QPushButton#seg:checked {{ background: #2d2a20; border-color: {ACCENT}; color: {TEXT}; font-weight: 600; }}
-QPushButton#mapcard {{ background: #20242b; border: 2px solid #2d3139; border-radius: 12px; padding: 0; }}
+QPushButton#mapcard {{ background: #20242b; border: 2px solid #2d3139; border-radius: 10px; padding: 0; }}
 QPushButton#mapcard:hover {{ border-color: #4a505c; }}
 QPushButton#mapcard:checked {{ border-color: {ACCENT}; }}
 QScrollBar:vertical {{ background: transparent; width: 10px; margin: 4px; }}
 QScrollBar::handle:vertical {{ background: #343944; border-radius: 3px; min-height: 30px; }}
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
-QPlainTextEdit#log {{ background: #0d0f12; border: 1px solid {LINE}; border-radius: 10px; padding: 8px;
+QScrollBar:horizontal {{ background: transparent; height: 10px; margin: 4px; }}
+QScrollBar::handle:horizontal {{ background: #343944; border-radius: 3px; min-width: 30px; }}
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{ width: 0; }}
+QAbstractScrollArea::corner {{ background: transparent; }}
+QPlainTextEdit#log {{ background: #0d0f12; border: 1px solid {LINE}; border-radius: 8px; padding: 8px;
                       font-family: Consolas, "Cascadia Mono", monospace; font-size: 9pt; color: #c9cdd3;
                       selection-background-color: #4a4230; }}
 QToolTip {{ background: #23272e; color: {TEXT}; border: 1px solid #3a3f49; padding: 4px; }}
+QPushButton:focus, QPushButton#nav:focus, QPushButton#chip:focus, QPushButton#seg:focus,
+QPushButton#mapcard:focus {{ border: 1px solid {ACCENT}; }}
+QPushButton#primary:focus {{ border: 2px solid #f6e7c4; }}
+QPushButton#link:focus {{ color: #f0d79e; text-decoration: underline; }}
 """
+# (Buttons take focus from Tab only, not from clicks: the outline shows where the keyboard is.)
 
 
 # ---------- small building blocks ----------
@@ -89,10 +102,11 @@ class Toggle(QAbstractButton):
         super().__init__(parent)
         self.setCheckable(True)
         self.setCursor(Qt.PointingHandCursor)
-        self.setFixedSize(44, 24)
+        self.setFocusPolicy(Qt.TabFocus)
+        self.setFixedSize(48, 28)  # the switch, and room for the keyboard-focus ring around it
 
     def sizeHint(self) -> QSize:
-        return QSize(44, 24)
+        return QSize(48, 28)
 
     def paintEvent(self, _e):
         p = QPainter(self)
@@ -103,12 +117,26 @@ class Toggle(QAbstractButton):
             track.setAlpha(90)
         p.setPen(Qt.NoPen)
         p.setBrush(track)
-        p.drawRoundedRect(QRectF(0, 2, 44, 20), 10, 10)
+        p.drawRoundedRect(QRectF(2, 4, 44, 20), 10, 10)
         knob = QColor("#16140f" if on else "#cfd3d9")
         if not enabled:
             knob.setAlpha(120)
         p.setBrush(knob)
-        p.drawEllipse(QPointF(33 if on else 11, 12), 7.5, 7.5)
+        p.drawEllipse(QPointF(35 if on else 13, 14), 7.5, 7.5)
+        if self.hasFocus():
+            p.setPen(QPen(QColor("#f6e7c4"), 1.5))
+            p.setBrush(Qt.NoBrush)
+            p.drawRoundedRect(QRectF(0.75, 2.75, 46.5, 22.5), 11.25, 11.25)
+
+
+def sentence(text: str | None) -> str:
+    """A status line as a sentence: first letter up (the rest as it is), one full stop at the end,
+    e.g. "loading map riparia..." -> "Loading map riparia..." (no fourth dot)."""
+    text = (text or "").strip()
+    if not text:
+        return ""
+    text = text[0].upper() + text[1:]
+    return text if text.endswith((".", "!", "?")) else text + "."
 
 
 def label(text: str, name: str = "", wrap: bool = False) -> QLabel:
@@ -127,6 +155,46 @@ def card() -> tuple[QFrame, QVBoxLayout]:
     lay.setContentsMargins(18, 16, 18, 16)
     lay.setSpacing(6)
     return f, lay
+
+
+def section(title: str = "", note: str = "") -> tuple[QFrame, QVBoxLayout]:
+    """A group of settings on the page itself: a rule above, a heading, then its rows (no box)."""
+    f = QFrame()
+    f.setObjectName("section")
+    lay = QVBoxLayout(f)
+    lay.setContentsMargins(0, 14, 0, 2)
+    lay.setSpacing(4)
+    if title:
+        lay.addWidget(label(title, "h2"))
+    if note:
+        lay.addWidget(label(note, "small", wrap=True))
+    if title or note:
+        lay.addSpacing(4)
+    return f, lay
+
+
+def add_rows(lay: QVBoxLayout, widgets) -> None:
+    """Widgets one under another, a thin line between each."""
+    for i, w in enumerate(widgets):
+        if i:
+            lay.addWidget(separator())
+        lay.addWidget(w)
+
+
+def clear(lay) -> None:
+    while lay.count():
+        item = lay.takeAt(0)
+        if item.widget():
+            item.widget().hide()  # gone now, not only once Qt gets round to deleting it
+            item.widget().deleteLater()
+
+
+def link_button(text: str, url: str) -> QPushButton:
+    b = QPushButton(text + "  \u2197")
+    b.setObjectName("link")
+    b.setCursor(Qt.PointingHandCursor)
+    b.clicked.connect(lambda _=False: QDesktopServices.openUrl(QUrl(url)))
+    return b
 
 
 def separator() -> QFrame:
@@ -191,24 +259,13 @@ def marker_icon(style: str, color: str, size: int = 20) -> QPixmap:
     return pm
 
 
-def dot_icon(color: str, size: int = 14) -> QPixmap:
-    pm = QPixmap(size, size)
-    pm.fill(Qt.transparent)
-    p = QPainter(pm)
-    p.setRenderHint(QPainter.Antialiasing)
-    p.setPen(QPen(QColor(0, 0, 0, 200), 1.5))
-    p.setBrush(QColor(color))
-    p.drawEllipse(QRectF(1.5, 1.5, size - 3, size - 3))
-    p.end()
-    return pm
-
-
 def page(title: str, subtitle: str) -> tuple[QScrollArea, QVBoxLayout]:
     body = QWidget()
     lay = QVBoxLayout(body)
     lay.setContentsMargins(28, 24, 28, 24)
     lay.setSpacing(14)
-    lay.addWidget(label(title, "title"))
+    if title:
+        lay.addWidget(label(title, "title"))
     if subtitle:
         lay.addWidget(label(subtitle, "subtitle", wrap=True))
     scroll = QScrollArea()
@@ -234,6 +291,40 @@ def map_thumb(name: str, size: int = 220) -> QPixmap | None:
         cv2.imencode(".png", cv2.resize(img, (size, size), interpolation=cv2.INTER_AREA))[1].tofile(str(cache))
     pm = QPixmap(str(cache))
     return None if pm.isNull() else pm
+
+
+@lru_cache(maxsize=16)
+def status_map(name: str, color: str, live: bool, size: int = 124) -> QPixmap:
+    """Home's status picture: the current map, framed in the status colour. In full colour while it
+    tracks you; grey and dimmed while it waits or searches."""
+    out = QPixmap(size, size)
+    out.fill(Qt.transparent)
+    p = QPainter(out)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setRenderHint(QPainter.SmoothPixmapTransform)
+    inner = QRectF(2, 2, size - 4, size - 4)
+    path = QPainterPath()
+    path.addRoundedRect(inner, 9, 9)
+    p.fillPath(path, QColor(CARD))
+    try:
+        pm = map_thumb(name) if name else None
+    except Exception:
+        log.debug("map thumbnail failed", exc_info=True)
+        pm = None
+    if pm is not None:
+        img = pm.toImage()
+        if not live:
+            img = img.convertToFormat(QImage.Format_Grayscale8)
+        p.setClipPath(path)
+        p.drawImage(inner, img)
+        if not live:
+            p.fillRect(inner, QColor(12, 14, 17, 120))
+        p.setClipping(False)
+    p.setPen(QPen(QColor(color), 2))
+    p.setBrush(Qt.NoBrush)
+    p.drawRoundedRect(QRectF(1, 1, size - 2, size - 2), 10, 10)
+    p.end()
+    return out
 
 
 def rounded(pm: QPixmap, radius: float) -> QPixmap:
@@ -280,6 +371,7 @@ class ControlPanel(QWidget):
         self.resize(940, 680)
         self.setMinimumSize(800, 560)
         self._data_date = ("", 0.0)
+        self._quest_key = None
 
         root = QHBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -291,10 +383,13 @@ class ControlPanel(QWidget):
                       self._about):
             self.stack.addWidget(build())
         self.nav_buttons[0].setChecked(True)
+        for b in self.findChildren(QPushButton):
+            b.setFocusPolicy(Qt.TabFocus)  # a click doesn't leave a focus outline behind; Tab does
+        self.setFocusPolicy(Qt.ClickFocus)
+        self.setFocus()  # the window holds focus when it opens, so no outline shows before Tab is pressed
 
         self.timer = QTimer(self)  # live status while the window is open
         self.timer.timeout.connect(self.sync_live)
-        self.sync()
 
     # ----- navigation -----
     def _sidebar(self) -> QFrame:
@@ -304,9 +399,9 @@ class ControlPanel(QWidget):
         lay = QVBoxLayout(side)
         lay.setContentsMargins(14, 20, 14, 16)
         lay.setSpacing(4)
-        lay.addWidget(label("PATH OF TITANS", "brandsub"))
         lay.addWidget(label("Quest Overlay", "brand"))
-        lay.addSpacing(16)
+        lay.addWidget(label("for Path of Titans", "small"))
+        lay.addSpacing(18)
         self.nav_group = QButtonGroup(self)
         self.nav_group.setExclusive(True)
         self.nav_buttons = []
@@ -322,20 +417,13 @@ class ControlPanel(QWidget):
         lay.addStretch(1)
         self.side_status = label("", "small", wrap=True)
         lay.addWidget(self.side_status)
-        lay.addWidget(label(f"Version {self.app_version()}", "version"))
+        lay.addWidget(label(f"Version {C.app_version()}", "version"))
         return side
 
     def show_page(self, name: str) -> None:
         i = self.PAGES.index(name)
         self.nav_buttons[i].setChecked(True)
         self.stack.setCurrentIndex(i)
-
-    @staticmethod
-    def app_version() -> str:
-        try:
-            return (C.ROOT / "VERSION").read_text(encoding="utf-8").strip()
-        except OSError:
-            return "?"
 
     def _keys(self) -> tuple[str, str]:
         cfg = self.app.cfg
@@ -344,20 +432,20 @@ class ControlPanel(QWidget):
     # ----- pages -----
     def _home(self) -> QWidget:
         f8, f9 = self._keys()
-        scroll, lay = page("Home", "")
-        status, sl = card()
-        top = QHBoxLayout()
-        self.status_dot = QLabel()
-        top.addWidget(self.status_dot, 0, Qt.AlignTop)
+        scroll, lay = page("", "")
+        # The status leads, with the map it's on: in colour while it tracks you, dimmed while it waits.
+        hero = QHBoxLayout()
+        hero.setSpacing(22)
+        self.status_map = QLabel()
+        self.status_map.setFixedSize(124, 124)
+        hero.addWidget(self.status_map, 0, Qt.AlignTop)
         texts = QVBoxLayout()
-        texts.setSpacing(2)
-        self.status_title = label("", "h2")
-        self.status_title.setStyleSheet("font-size: 15pt; font-weight: 700;")
+        texts.setSpacing(4)
+        self.status_title = label("", "title", wrap=True)
         self.status_text = label("", "muted", wrap=True)
         texts.addWidget(self.status_title)
         texts.addWidget(self.status_text)
-        top.addLayout(texts, 1)
-        sl.addLayout(top)
+        texts.addSpacing(10)
         btns = QHBoxLayout()
         self.refresh_btn = QPushButton(f"Refresh quests and map  ({f9})")
         self.refresh_btn.setObjectName("primary")
@@ -367,37 +455,34 @@ class ControlPanel(QWidget):
         b.clicked.connect(self.app.show_last_text)
         btns.addWidget(b)
         btns.addStretch(1)
-        sl.addSpacing(6)
-        sl.addLayout(btns)
-        lay.addWidget(status)
+        texts.addLayout(btns)
+        texts.addStretch(1)
+        hero.addLayout(texts, 1)
+        lay.addLayout(hero)
+        lay.addSpacing(6)
 
         cols = QHBoxLayout()
-        cols.setSpacing(14)
-        quests, ql = card()
-        ql.addWidget(label("Your active quests", "h2"))
-        ql.addWidget(label("Read from the quest list in game. Each item gets its own marker colour.", "small", wrap=True))
-        ql.addSpacing(4)
+        cols.setSpacing(28)
+        quests, ql = section("Your quests", "Read from the quest list in game, in their marker colours.")
         self.quest_list = QVBoxLayout()
-        self.quest_list.setSpacing(6)
+        self.quest_list.setSpacing(8)
         ql.addLayout(self.quest_list)
         ql.addStretch(1)
         cols.addWidget(quests, 3)
 
-        quick, kl = card()
-        kl.addWidget(label("Quick switches", "h2"))
+        quick, kl = section("Quick switches")
         self.row_show = OptionRow(f"Show markers ({f8})", "Hide them for a clean screenshot.",
                                   lambda on: self.app.act_show.setChecked(on))
         self.row_map = OptionRow("On the in-game map too", "Markers on the big map while it's open.",
                                  self.app.set_map_screen_mode)
         self.row_nest_q = OptionRow("Nesting mode", "Every nest material on the map.", self.app.set_nesting_mode)
         self.row_water_q = OptionRow("Fresh water", "Lakes and rivers you can drink from.", self.app.set_fresh_water)
-        for r in (self.row_show, self.row_map, self.row_nest_q, self.row_water_q):
-            kl.addWidget(r)
+        add_rows(kl, (self.row_show, self.row_map, self.row_nest_q, self.row_water_q))
         kl.addStretch(1)
         cols.addWidget(quick, 2)
         lay.addLayout(cols)
 
-        data, dl = card()
+        data, dl = section()
         row = QHBoxLayout()
         txt = QVBoxLayout()
         txt.setSpacing(2)
@@ -415,7 +500,7 @@ class ControlPanel(QWidget):
 
     def _quests(self) -> QWidget:
         scroll, lay = page("Quests", "How quest markers are picked and shown.")
-        c, cl = card()
+        c, cl = section("Markers")
         self.row_show_all = OptionRow("Show all quests", "Ignore the quest list in game and show every quest on the map. "
                                       "For browsing, or if your quest list can't be read.", self.app.set_show_all)
         self.row_underwater = OptionRow("Hide underwater items", "For dinosaurs that can't dive: leaves out items more "
@@ -424,18 +509,13 @@ class ControlPanel(QWidget):
         self.row_nest = OptionRow("Nesting mode", "Every spawn of the seven nest materials, each with its own colour and "
                                   "shape. Turns on by itself while 'Finish Nest Construction' is in your quest list.",
                                   self.app.set_nesting_mode)
-        self.row_all_spawns = OptionRow("In-game map: every spawn of items I still need", "Off: the big map shows the same "
-                                        "as the minimap. On: every spawn anywhere, for planning a route (can be a lot "
-                                        "of dots).", self.app.set_map_all_item_spawns)
-        for i, r in enumerate((self.row_show_all, self.row_underwater, self.row_nest, self.row_all_spawns)):
-            if i:
-                cl.addWidget(separator())
-            cl.addWidget(r)
+        self.row_all_spawns = OptionRow("Every spawn on the in-game map", "Off: the big map shows what the minimap "
+                                        "shows. On: every spawn of the items you still need, anywhere on the map, for "
+                                        "planning a route (can be a lot of dots).", self.app.set_map_all_item_spawns)
+        add_rows(cl, (self.row_show_all, self.row_underwater, self.row_nest, self.row_all_spawns))
         lay.addWidget(c)
 
-        t, tl = card()
-        tl.addWidget(label("Tools", "h2"))
-        tl.addWidget(label("Check what was read, or add your own quest markers.", "small", wrap=True))
+        t, tl = section("Tools", "Check what was read, or add your own quest markers.")
         row = QHBoxLayout()
         for text, fn in (("What did it read?", self.app.show_last_text),
                          ("Open quest log", lambda: QDesktopServices.openUrl(
@@ -453,13 +533,14 @@ class ControlPanel(QWidget):
     def _food(self) -> QWidget:
         scroll, lay = page("Food & water", "Show where food and drinking water are, on the minimap and the in-game map, "
                            "whatever your quests. Each group has its own marker shape.")
-        top, tl = card()
+        top, tl = section("Water")
         self.row_water = OptionRow("Fresh water", "Every lake, pond and river you can drink from, as blue areas. Water "
                                    "joined to the sea is left out (salt water).", self.app.set_fresh_water,
                                    icon=marker_icon("zone", "#3fa9ff"))
         tl.addWidget(self.row_water)
         lay.addWidget(top)
 
+        food, fl = section()
         head = QHBoxLayout()
         head.addWidget(label("Food", "h2"))
         head.addStretch(1)
@@ -468,15 +549,18 @@ class ControlPanel(QWidget):
         self.hide_food_btn = QPushButton("Hide all food")
         self.hide_food_btn.clicked.connect(lambda: self.app.set_layers(sorted(self.app.cfg.get("layers") or []), False))
         head.addWidget(self.hide_food_btn)
-        lay.addLayout(head)
+        fl.addLayout(head)
+        lay.addWidget(food)
 
         self.food_chips: dict[str, QPushButton] = {}
         self.group_all: dict[str, OptionRow] = {}
+        self._food_cards: list[QFrame] = []
         grid = QGridLayout()
         grid.setHorizontalSpacing(14)
         grid.setVerticalSpacing(14)
-        for i, g in enumerate(FOOD_GROUPS):
+        for g in FOOD_GROUPS:
             c, cl = card()
+            cl.setContentsMargins(14, 16, 14, 16)  # a little narrower: two side by side at the usual size
             ids = [kid for kid, _ in g.items]
             row = OptionRow(g.name, "", lambda on, k=ids: self.app.set_layers(k, on), icon=marker_icon(g.style, g.color))
             row.title.setStyleSheet("font-weight: 700; font-size: 11pt;")
@@ -496,17 +580,43 @@ class ControlPanel(QWidget):
                 chips.append(chip)
             cl.addLayout(flow(chips, 2))
             cl.addStretch(1)
-            grid.addWidget(c, i // 2, i % 2)
-        grid.setColumnStretch(0, 1)
-        grid.setColumnStretch(1, 1)
+            self._food_cards.append(c)
         lay.addLayout(grid)
         lay.addStretch(1)
+        self._food_grid, self._food_scroll, self._food_cols = grid, scroll, 0
+        self._place_food_cards(2)
+        scroll.viewport().installEventFilter(self)  # narrow window: one column of food cards
         return scroll
 
+    def _place_food_cards(self, cols: int) -> None:
+        if cols == self._food_cols:
+            return
+        self._food_cols = cols
+        for c in self._food_cards:
+            self._food_grid.removeWidget(c)
+        for i, c in enumerate(self._food_cards):
+            self._food_grid.addWidget(c, i // cols, i % cols)
+        self._food_grid.setColumnStretch(0, 1)
+        self._food_grid.setColumnStretch(1, 1 if cols == 2 else 0)
+
+    def _fit_food_cards(self) -> None:
+        """Two columns of food cards when they fit side by side, else one (no sideways scrolling)."""
+        m = self._food_scroll.widget().layout().contentsMargins()
+        def widest(cards):
+            return max((c.minimumSizeHint().width() for c in cards), default=0)
+        need = (widest(self._food_cards[0::2]) + widest(self._food_cards[1::2])
+                + self._food_grid.horizontalSpacing() + m.left() + m.right())
+        self._place_food_cards(2 if self._food_scroll.viewport().width() >= need else 1)
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Resize and hasattr(self, "_food_scroll") and obj is self._food_scroll.viewport():
+            self._fit_food_cards()
+        return super().eventFilter(obj, event)
+
     def _buffs(self) -> QWidget:
-        scroll, lay = page("Fish buffs", "Tick a fish and a reminder of its buff shows left of the minimap (and in the "
+        scroll, lay = page("Fish buffs", "Switch a fish on and a reminder of its buff shows left of the minimap (and in the "
                            "in-game map's legend), e.g. \"Pike - Stamina recovery up\".")
-        c, self.buff_lay = card()
+        c, self.buff_lay = section()
         lay.addWidget(c)
         self.buff_rows: dict[str, OptionRow] = {}
         self._buff_ids: tuple = ()
@@ -530,29 +640,22 @@ class ControlPanel(QWidget):
         if ids == self._buff_ids:
             return
         self._buff_ids = ids
-        while self.buff_lay.count():
-            item = self.buff_lay.takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
-        self.buff_rows = {}
-        for i, b in enumerate(buffs):
-            if i:
-                self.buff_lay.addWidget(separator())
-            what = b.text().split(" - ", 1)[-1]
-            r = OptionRow(b.fish, what, lambda on, k=b.id: self.app.set_fish_buff(k, on),
-                          icon=marker_icon("fish", "#4fc3ff"))
-            self.buff_rows[b.id] = r
-            self.buff_lay.addWidget(r)
+        clear(self.buff_lay)
+        self.buff_rows = {b.id: OptionRow(b.fish, b.text().split(" - ", 1)[-1],
+                                          lambda on, k=b.id: self.app.set_fish_buff(k, on),
+                                          icon=marker_icon("fish", "#4fc3ff")) for b in buffs}
+        add_rows(self.buff_lay, self.buff_rows.values())
 
     def _maps(self) -> QWidget:
         f9 = self._keys()[1]
         scroll, lay = page("Map", f"The overlay finds which map you're on by itself. Changed server? Press {f9}.")
-        c, cl = card()
+        c, cl = section()
         self.row_auto = OptionRow("Detect the map automatically", "At start, and when you press "
                                   f"{f9}, it checks your minimap against all maps.", self.app.set_auto_detect)
         cl.addWidget(self.row_auto)
         lay.addWidget(c)
-        lay.addWidget(label("Or pick one", "h2"))
+        pick, pl = section("Or pick one")
+        lay.addWidget(pick)
         self.map_buttons: dict[str, QPushButton] = {}
         row = QHBoxLayout()
         row.setSpacing(14)
@@ -593,14 +696,12 @@ class ControlPanel(QWidget):
         return scroll
 
     def pick_map(self, name: str) -> None:
-        self.app.set_map(name)
-        self.sync()
+        self.app.set_map(name)  # the panel syncs when the tray menu is rebuilt
 
     def _settings(self) -> QWidget:
         f8, f9 = self._keys()
         scroll, lay = page("Settings", "")
-        c, cl = card()
-        cl.addWidget(label("Overlay", "h2"))
+        c, cl = section("Overlay")
         self.row_map2 = OptionRow("Markers on the in-game map too", "Open the big map and your quest markers follow "
                                   "it as you pan and zoom.", self.app.set_map_screen_mode)
         self.row_stay = OptionRow("Stay on when I click another window", "As long as the game is still in view (e.g. "
@@ -608,25 +709,20 @@ class ControlPanel(QWidget):
                                   "controller).", self.app.set_stay_when_game_visible)
         self.row_open_start = OptionRow("Open this panel when the overlay starts", "Off: it waits in the tray "
                                         "(bottom right) until you click its icon.", self.app.set_open_panel_at_start)
-        cl.addWidget(self.row_map2)
-        cl.addWidget(separator())
-        cl.addWidget(self.row_stay)
-        cl.addWidget(separator())
-        cl.addWidget(self.row_open_start)
+        add_rows(cl, (self.row_map2, self.row_stay, self.row_open_start))
         lay.addWidget(c)
 
-        s, sl = card()
-        sl.addWidget(label("Update speed", "h2"))
-        sl.addWidget(label("How often markers follow you. Faster is smoother and uses more CPU.", "small", wrap=True))
+        s, sl = section("Update speed", "How often markers follow you. Faster is smoother and uses more CPU.")
         seg = QHBoxLayout()
         seg.setSpacing(0)
         self.speed_buttons: dict[str, QPushButton] = {}
         self.speed_group = QButtonGroup(self)
         self.speed_group.setExclusive(True)
-        for name, mm_fps, map_fps, note in C.SPEED_PRESETS:
+        last = len(C.SPEED_PRESETS) - 1
+        for i, (name, mm_fps, map_fps, note) in enumerate(C.SPEED_PRESETS):
             b = QPushButton(f"{name}\n{mm_fps}/s")
             b.setObjectName("seg")
-            b.setProperty("pos", "first" if name == C.SPEED_PRESETS[0][0] else "last" if name == C.SPEED_PRESETS[-1][0] else "")
+            b.setProperty("pos", "first" if i == 0 else "last" if i == last else "")
             b.setCheckable(True)
             b.setCursor(Qt.PointingHandCursor)
             b.setToolTip(f"Minimap {mm_fps} times a second, in-game map {map_fps} ({note})")
@@ -639,8 +735,7 @@ class ControlPanel(QWidget):
         sl.addWidget(self.speed_note)
         lay.addWidget(s)
 
-        g, gl = card()
-        gl.addWidget(label("Setup", "h2"))
+        g, gl = section("Setup")
         for i, (title, desc, text, fn) in enumerate((
             ("Desktop shortcut", "Opens the Alderon launcher and the overlay together; the overlay closes with the game.",
              "Make shortcut", self.app.make_game_shortcut),
@@ -654,7 +749,7 @@ class ControlPanel(QWidget):
             if i:
                 gl.addWidget(separator())
             r = QHBoxLayout()
-            r.setContentsMargins(0, 6, 0, 6)
+            r.setContentsMargins(10, 6, 10, 6)  # lined up with the switch rows above
             t = QVBoxLayout()
             t.setSpacing(1)
             tt = label(title)
@@ -719,26 +814,16 @@ class ControlPanel(QWidget):
 
     def _about(self) -> QWidget:
         scroll, lay = page("About", "")
-        c, cl = card()
-        cl.addWidget(label(f"Path of Titans Quest Overlay {self.app_version()}", "h2"))
+        c, cl = section(f"Path of Titans Quest Overlay {C.app_version()}")
         cl.addWidget(label("Free and open source (MIT license). Updates itself each time it starts.", "muted", wrap=True))
         for text, url in (("Project page, downloads and help", PROJECT_URL),
                           ("Report a problem", PROJECT_URL + "/issues")):
-            b = QPushButton(text + "  ↗")
-            b.setObjectName("link")
-            b.setCursor(Qt.PointingHandCursor)
-            b.clicked.connect(lambda _=False, u=url: QDesktopServices.openUrl(QUrl(u)))
-            cl.addWidget(b, 0, Qt.AlignLeft)
+            cl.addWidget(link_button(text, url), 0, Qt.AlignLeft)
         lay.addWidget(c)
-        d, dl = card()
-        dl.addWidget(label("Data", "h2"))
+        d, dl = section("Data")
         for text, url in (("Map and quest data from Potservers (potservers.net)", "https://potservers.net"),
                           ("Fresh water from VulnonaMAP by Coco.N (vulnona.com/game/map)", "https://vulnona.com/game/map/")):
-            b = QPushButton(text + "  ↗")
-            b.setObjectName("link")
-            b.setCursor(Qt.PointingHandCursor)
-            b.clicked.connect(lambda _=False, u=url: QDesktopServices.openUrl(QUrl(u)))
-            dl.addWidget(b, 0, Qt.AlignLeft)
+            dl.addWidget(link_button(text, url), 0, Qt.AlignLeft)
         dl.addWidget(label("Unofficial fan tool, not affiliated with or endorsed by Alderon Games. Path of Titans and "
                            "its game data and art belong to Alderon Games.", "small", wrap=True))
         lay.addWidget(d)
@@ -803,7 +888,7 @@ class ControlPanel(QWidget):
     def sync_live(self) -> None:
         """Status, active quests and quest data: things that change while you play."""
         app = self.app
-        state = getattr(app.overlay, "state", None)
+        state = app.overlay.state
         mapname = (app.cfg.get("active_map") or "").title()
         f8, f9 = self._keys()
         if app.waiting_for_game:
@@ -812,30 +897,27 @@ class ControlPanel(QWidget):
             color, title, text = WARN, "Not tracking", "Settings > Reload starts it again."
         elif app.overlay.user_hidden:
             color, title, text = MUTED, "Markers hidden", f"Press {f8} or the switch below to show them."
-        elif getattr(app, "map_screen_open", False):
+        elif app.map_screen_open:
             color, title, text = GOOD, f"In-game map open ({mapname})", "Your markers are on the big map."
-        elif state is not None and state.visible and state.tracking:
-            color, title, text = GOOD, f"Tracking you on {mapname}", (state.status or "").capitalize()
-        elif state is not None and state.visible:
-            color, title, text = WARN, "Looking for your minimap", (state.status or "").capitalize() + \
-                f". Changed server? Press {f9}."
+        elif state.visible and state.tracking:
+            color, title, text = GOOD, f"Tracking you on {mapname}", sentence(state.status)
+        elif state.visible:
+            color, title, text = WARN, "Looking for your minimap", \
+                " ".join(filter(None, (sentence(state.status), f"Changed server? Press {f9}.")))
         else:
             color, title, text = MUTED, "Waiting for the game window", "Markers show while Path of Titans is in view."
-        self.status_dot.setPixmap(dot_icon(color, 16))
+        self.status_map.setPixmap(status_map(app.cfg.get("active_map") or "", color, color == GOOD))
         self.status_title.setText(title)
         self.status_text.setText(text)
         self.side_status.setText(f"● {title}")
         self.side_status.setStyleSheet(f"color: {color};")
 
-        legend = [it for it in (state.legend if state is not None and state.visible else []) if len(it) == 2]
+        legend = [it for it in (state.legend if state.visible else []) if len(it) == 2]
         names = [(n, c) for n, c in legend] or [(n, "#d9d6cc") for n in app.active_names()]
         key = tuple(names)
-        if key != getattr(self, "_quest_key", None):
+        if key != self._quest_key:
             self._quest_key = key
-            while self.quest_list.count():
-                item = self.quest_list.takeAt(0)
-                if item.widget():
-                    item.widget().deleteLater()
+            clear(self.quest_list)
             if not names:
                 self.quest_list.addWidget(label("None yet. Take a quest in game, or press "
                                                 f"{f9} if one is missing.", "muted", wrap=True))
@@ -845,14 +927,13 @@ class ControlPanel(QWidget):
                 rl.setContentsMargins(0, 0, 0, 0)
                 rl.setSpacing(10)
                 ic = QLabel()
-                ic.setPixmap(dot_icon(col, 14))
+                ic.setPixmap(marker_icon("", col, 16))
                 rl.addWidget(ic)
                 rl.addWidget(label(n), 1)
                 self.quest_list.addWidget(row)
 
-        running = getattr(app, "_update_proc", None) is not None
-        new = getattr(app, "data_update", "")
-        if running:
+        new = app.data_update
+        if app._update_proc is not None:
             self.data_text.setText(f"Updating in the background: {app._update_progress or 'starting'}. Keep playing.")
             self.data_btn.setEnabled(False)
             self.data_btn.setText("Updating...")
@@ -860,16 +941,16 @@ class ControlPanel(QWidget):
             have = self._local_date()
             if new:
                 self.data_text.setText(f"New quest data from {new[:10]} is out (yours: {have[:10] or 'unknown'}).")
-                self.data_btn.setText("Update now")
-                self.data_btn.setObjectName("primary")
             else:
                 self.data_text.setText(f"From {have[:10]}. New data after game patches downloads by itself."
                                        if have else "New data after game patches downloads by itself.")
-                self.data_btn.setText("Update now")
-                self.data_btn.setObjectName("")
+            self.data_btn.setText("Update now")
             self.data_btn.setEnabled(True)
-            self.data_btn.style().unpolish(self.data_btn)
-            self.data_btn.style().polish(self.data_btn)
+            look = "primary" if new else ""
+            if self.data_btn.objectName() != look:  # restyle only when it changes (this runs every 0.7 s)
+                self.data_btn.setObjectName(look)
+                self.data_btn.style().unpolish(self.data_btn)
+                self.data_btn.style().polish(self.data_btn)
 
     def _local_date(self) -> str:
         """The quest data's date (read again only when the quest files change)."""

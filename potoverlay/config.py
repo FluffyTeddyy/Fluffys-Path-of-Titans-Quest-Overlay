@@ -17,6 +17,16 @@ MAPS_DIR = DATA_DIR / "maps"
 QUESTS_DIR = DATA_DIR / "quests"
 CACHE_DIR = ROOT / ".cache"
 CALIBRATION_SHOT = DATA_DIR / "calibration.png"
+# What an update brought ({"version", "notes"}): written by the updaters, shown once by the overlay.
+UPDATE_NOTES = "update_notes.json"
+
+
+def app_version(root: Path = ROOT) -> str:
+    """The installed overlay's version (its VERSION file), "?" if it can't be read."""
+    try:
+        return (root / "VERSION").read_text(encoding="utf-8").strip()
+    except OSError:
+        return "?"
 
 MAP_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
 
