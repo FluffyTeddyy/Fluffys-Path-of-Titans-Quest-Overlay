@@ -286,6 +286,29 @@ def test_small_update() -> None:
         check("a damaged small update falls back to the full zip", X.files_needed(lst["files"], new_dir) == []
               and (new_dir / C.EXE_NAME).read_text() == "exe 1.2.1")
 
+        evil = tmp / "evil_release"
+        rel3, lst3 = publish(new, evil, old_files)
+        for key in ("files", "update_zip"):
+            bad = dict(lst3)
+            if key == "files":
+                bad["files"] = {**lst3["files"], "../evil.dll": [1, "0" * 64]}
+            else:
+                bad["update_zip"] = [*lst3["update_zip"], "..\\evil.dll"]
+            (evil / "files.json").write_text(json.dumps(bad), encoding="utf-8")
+            try:
+                X.fetch_file_list(rel3["files_url"])
+                check(f"a file list with ../ in '{key}' is refused", False)
+            except ValueError:
+                check(f"a file list with ../ in '{key}' is refused", True)
+        bad = dict(lst3, files={**lst3["files"], "C:/Windows/evil.dll": [1, "0" * 64]})
+        (evil / "files.json").write_text(json.dumps(bad), encoding="utf-8")
+        target = tmp / "target"
+        shutil.copytree(old, target)
+        new_dir = X.prepare(rel3, target, target / "_update.zip")
+        check("...and the update falls back to the full zip",
+              (target / "_update.zip").stat().st_size == rel3["exe_zip_size"]
+              and X.files_needed(lst["files"], new_dir) == [])
+
         no_list = dict(rel, files_url="", patch_zip_url="")
         fresh = tmp / "fresh"
         shutil.copytree(old, fresh)

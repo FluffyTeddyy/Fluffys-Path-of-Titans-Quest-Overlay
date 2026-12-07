@@ -85,12 +85,17 @@ def download(url: str, dest: Path, progress=None) -> None:
                 raise InterruptedError("cancelled")
 
 
+def _unsafe(name: str) -> bool:
+    """A path from an update (zip entry or file list) that could point outside its folder."""
+    return name.startswith(("/", "\\")) or ".." in Path(name).parts or ":" in name
+
+
 def _extract(zpath: Path, root: Path) -> Path:
     dest = root / UPDATE_DIR
     shutil.rmtree(dest, ignore_errors=True)
     with zipfile.ZipFile(zpath) as z:
         for name in z.namelist():  # refuse anything that would land outside the folder
-            if name.startswith(("/", "\\")) or ".." in Path(name).parts or ":" in name:
+            if _unsafe(name):
                 raise ValueError(f"unsafe path in update: {name}")
         z.extractall(dest)
     return dest
@@ -133,6 +138,9 @@ def fetch_file_list(url: str) -> dict:
         lst = json.loads(r.read().decode("utf-8"))
     if not isinstance(lst.get("files"), dict) or not isinstance(lst.get("update_zip"), list):
         raise ValueError("unexpected file list")
+    bad = [n for n in [*lst["files"], *lst["update_zip"]] if not isinstance(n, str) or _unsafe(n)]
+    if bad:  # the same rule as zip entries: every file stays inside the install
+        raise ValueError(f"unsafe path in file list: {bad[0]}")
     return lst
 
 
