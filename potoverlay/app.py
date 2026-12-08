@@ -18,7 +18,7 @@ import shiboken6
 # One Qt pixel = one physical screen pixel, so overlay coordinates match mss captures.
 os.environ.setdefault("QT_ENABLE_HIGHDPI_SCALING", "0")
 
-from PySide6.QtCore import QProcess, QThread, Qt, QTimer, QUrl, Signal  # noqa: E402
+from PySide6.QtCore import QProcess, QThread, QTimer, QUrl, Signal  # noqa: E402
 from PySide6.QtGui import (  # noqa: E402
     QAction, QDesktopServices,
 )
