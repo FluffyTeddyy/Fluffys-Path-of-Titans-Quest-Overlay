@@ -123,7 +123,8 @@ All settings are listed with comments in [potoverlay/config.py](../potoverlay/co
 | `python -m tests.test_mapview` | In-game map detection on simulated map screens; gameplay screenshots must not trigger it |
 | `python -m tests.test_modes` | Minimap → map screen → minimap switching, with scripted frames |
 | `python -m tests.test_speed_menu` | Control panel *Update speed* presets and custom values from config.json |
-| `python -m tests.test_exe_update` | The exe edition: telling the release's files apart, its updater (small update or full download, unpack, swap, roll back, keep your files), exe-mode tools and shortcuts, local-only files kept out of the build |
+| `python -m tests.test_exe_update` | The exe edition: what the release zips hold, finishing an update (your files and quests kept), exe-mode tools and shortcuts, local-only files kept out of the build, `appkit\` matching its repository |
+| `python -m tests.test_self_update` | The Python edition's updater against a fake release: your settings, maps and own quests kept |
 | `python -m tests.test_launch` | Starting without a console: the launcher, its log and error message, the desktop shortcut, run.bat |
 | `python -m tests.test_focus` | The overlay stays on while the game is in view but another window has the focus |
 | `python -m tests.test_refresh` | F9 quest refresh, the quest log, and that F9 can be registered |
@@ -149,7 +150,8 @@ potoverlay/          the app
   quests.py          quest catalog, parsing the quest list, matching
   markers.py         dot/ring/arrow placement
   overlay.py         the transparent window
-  exe_update.py      the exe edition's updater
+  appinfo.py         the overlay's settings for the shared updater (appkit)
+appkit/              updates, exe build and releases, shared with other apps (a copy: see appkit/SOURCE.txt)
 tools/               fetch_potservers, build_quests, calibrate, quest_editor, test_locator, build_exe
 packaging/           exe_entry.py: what PoTQuestOverlay.exe runs (the overlay, --run <tool>, --selftest)
 tests/               checks that run without the game

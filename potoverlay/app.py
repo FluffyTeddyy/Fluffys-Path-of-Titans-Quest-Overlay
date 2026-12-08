@@ -1372,9 +1372,11 @@ def download_maps() -> bool:
 
 
 def main() -> int:
-    from . import exe_update
-    # Restarted after an update couldn't be installed: don't download it again straight away.
-    skip_update = exe_update.SKIP_FLAG in sys.argv
+    from appkit import exe_update  # the exe edition's updater, shared with other apps (appkit/)
+
+    from .appinfo import APP
+    # --skip-update: restarted after an update couldn't be installed (update_on_start sees it)
+    args = sys.argv[1:]
     sys.argv = [a for a in sys.argv if a != exe_update.SKIP_FLAG]
     applog.setup()  # data/overlay.log and the control panel's Log page (there may be no console)
     log.info("PoT Quest Overlay %s starting%s", C.app_version(), " (with the game)" if "--with-game" in sys.argv else "")
@@ -1386,12 +1388,9 @@ def main() -> int:
     qapp.setQuitOnLastWindowClosed(False)
     appicon.apply(qapp)
     cfg = C.load_config()
-    if C.FROZEN:  # exe edition: update itself first (the Python edition's launcher does that before starting)
-        exe_update.clean_up()
-        if skip_update:
-            log.info("The update couldn't be installed last time: no update check this start")
-        elif exe_update.run_update_ui(cfg, C.app_version(), sys.argv[1:]):
-            return 0  # the new version takes over
+    # exe edition: update itself first (the Python edition's launcher does that before starting)
+    if C.FROZEN and exe_update.update_on_start(APP, cfg, C.app_version(), args):
+        return 0  # the new version takes over
     # OpenCV uses every core by default; the game needs them more than we do.
     import cv2
 
