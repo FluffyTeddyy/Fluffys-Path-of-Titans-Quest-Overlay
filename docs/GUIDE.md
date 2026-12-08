@@ -126,6 +126,7 @@ All settings are listed with comments in [potoverlay/config.py](../potoverlay/co
 | `python -m tests.test_exe_update` | The exe edition: what the release zips hold, finishing an update (your files and quests kept), exe-mode tools and shortcuts, local-only files kept out of the build, `appkit\` matching its repository |
 | `python -m tests.test_self_update` | The Python edition's updater against a fake release: your settings, maps and own quests kept |
 | `python -m tests.test_launch` | Starting without a console: the launcher, its log and error message, the desktop shortcut, run.bat |
+| `python -m tests.test_gamelaunch` | Starting with the game (the desktop shortcut): finding the Alderon launcher, waiting for the game without screen capture, quitting when it closes |
 | `python -m tests.test_focus` | The overlay stays on while the game is in view but another window has the focus |
 | `python -m tests.test_refresh` | F9 quest refresh, the quest log, and that F9 can be registered |
 | `python -m tests.test_layers` | Food layers: data (fish spawns are on water), placement, the Food menu, no needless repaints |
