@@ -10,10 +10,7 @@ The dispatch is shared with other apps (appkit/exe_entry.py); the selftest is th
 import sys
 
 from appkit import exe_entry
-from potoverlay.appinfo import APP
-
-# The tools the overlay starts as their own process (C.module_command); nothing else runs.
-TOOLS = ("tools.calibrate", "tools.quest_editor", "tools.fetch_potservers")
+from potoverlay.appinfo import APP, TOOLS
 
 
 def selftest() -> int:

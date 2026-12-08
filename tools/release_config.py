@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from appkit import ReleaseInfo  # noqa: E402
 from appkit.build_exe import WINRT_OCR  # noqa: E402
-from potoverlay.appinfo import APP  # noqa: E402
+from potoverlay.appinfo import APP, TOOLS  # noqa: E402
 from tools import trim_install  # noqa: E402
 
 INCLUDE = (
@@ -28,9 +28,6 @@ INCLUDE = (
     "data/underwater/*.json",
     "data/maps/PUT_MAPS_HERE.txt",
 )
-# The tools the overlay starts as their own process (C.module_command); packaging/exe_entry.py
-# runs only these with --run.
-TOOLS = ("tools.calibrate", "tools.quest_editor", "tools.fetch_potservers")
 
 RELEASE = ReleaseInfo(
     include=INCLUDE,

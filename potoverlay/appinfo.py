@@ -32,6 +32,10 @@ def copy_keeping_own_quests(rel: str, src: Path, dst: Path) -> None:
         dst.write_text(json.dumps(data, indent=1) + "\n", encoding="utf-8")
 
 
+# The tools the overlay starts as their own process (C.module_command): the exe runs only these
+# with --run (packaging/exe_entry.py), and the exe build bundles them (tools/release_config.py).
+TOOLS = ("tools.calibrate", "tools.quest_editor", "tools.fetch_potservers")
+
 APP = AppInfo(
     name="PoT Quest Overlay",
     package="potoverlay",

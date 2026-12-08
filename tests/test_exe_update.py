@@ -157,10 +157,9 @@ def test_exe_mode() -> None:
         C.FROZEN = False
     sys.path.insert(0, str(ROOT / "packaging"))
     import exe_entry
-    from tools.release_config import RELEASE, TOOLS
+    from tools.release_config import RELEASE
     check("--run only starts the overlay's own tools",
-          set(exe_entry.TOOLS) == {"tools.calibrate", "tools.quest_editor", "tools.fetch_potservers"}
-          and exe_entry.TOOLS == TOOLS)
+          set(exe_entry.TOOLS) == {"tools.calibrate", "tools.quest_editor", "tools.fetch_potservers"})
     for mod in exe_entry.TOOLS:
         check(f"...{mod} is in the build", mod in RELEASE.hidden)
 
