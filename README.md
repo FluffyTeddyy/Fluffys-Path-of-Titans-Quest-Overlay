@@ -8,7 +8,7 @@
   <b>Path of Titans Quest Overlay shows where your quest items are.</b> It's a free Windows overlay that marks quest items, food, fresh water and nest materials on your <b>minimap</b> and the <b>in-game map</b>.
 </p>
 
-<p align="center"><sub>Latest version: 1.2.2, released December 2026</sub></p>
+<p align="center"><sub>Latest version: 1.2.3, released December 2026</sub></p>
 
 <p align="center">
   <a href="https://github.com/FluffyTeddyy/Fluffys-Path-of-Titans-Quest-Overlay/releases/latest"><img alt="Download the latest version" src="https://img.shields.io/github/v/release/FluffyTeddyy/Fluffys-Path-of-Titans-Quest-Overlay?label=download&style=for-the-badge&color=d9b978"></a>
