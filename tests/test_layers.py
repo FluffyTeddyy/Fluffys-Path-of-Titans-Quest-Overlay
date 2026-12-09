@@ -154,6 +154,21 @@ def test_toggle() -> None:
         check("legend line for it", ("Fresh water", "#3fa9ff", "zone") in app.tracker._legend({}))
         check("Home page's switch shows it too", panel.row_water_q.toggle.isChecked())
 
+        panel.row_poi.toggle.click()
+        panel.row_lookout_q.toggle.click()
+        end = time.time() + 10
+        while time.time() < end and len(getattr(app.tracker, "_places", [])) < 3:
+            qapp.processEvents()
+            time.sleep(0.05)
+        saved_cfg = json.loads(C.CONFIG_PATH.read_text(encoding="utf-8"))
+        check("Places switches: saved and loaded", saved_cfg.get("points_of_interest") is True
+              and saved_cfg.get("lookouts") is True
+              and sorted(l.kind.id for l in app.tracker._places) == ["landmark", "lookout_tree", "poi"],
+              str([l.kind.id for l in getattr(app.tracker, "_places", [])]))
+        check("...both pages show them", panel.row_poi_q.toggle.isChecked() and panel.row_lookout.toggle.isChecked())
+        check("Places page says how many", "22 points of interest" in panel.places_count.text()
+              and "28 lookouts" in panel.places_count.text(), panel.places_count.text())
+
         app.cfg["active_map"] = "panjura"
         app._build_menu()
         check("items missing on this map are greyed out", not panel.food_chips["krill"].isEnabled()
@@ -554,6 +569,78 @@ def test_nesting() -> None:
           not any(l.kind.group == "Nesting" for l in w._shown_layers()) and sorted(left) == ["berry", "roots"], str(left))
 
 
+def test_places() -> None:
+    print("places: points of interest, landmarks, lookouts")
+    from types import SimpleNamespace
+
+    from potoverlay.app import TrackerWorker
+    from potoverlay.layers import layer_legend, place_counts, place_layers
+    from potoverlay.mapview import layout_view_layer
+    n = {m: place_counts(m) for m in ("riparia", "gondwa", "panjura")}
+    check("counts per map (Potservers regions, landmarks, lookout trees)",
+          n["riparia"] == {"poi": 22, "landmark": 63, "lookout_tree": 28}
+          and n["gondwa"] == {"poi": 54, "landmark": 63, "lookout_tree": 50}
+          and n["panjura"].get("poi", 0) >= 70 and not n["panjura"].get("lookout_tree"), str(n))
+    check("off: nothing", place_layers("riparia", False, False) == [])
+    check("lookouts only", [l.kind.id for l in place_layers("riparia", False, True)] == ["lookout_tree"])
+    poi = {l.kind.id: l for l in place_layers("gondwa", True, False)}
+    check("points of interest: a name per point", set(poi) == {"poi", "landmark"}
+          and all(len(l.names) == len(l.points) and all(l.names) for l in poi.values()))
+    h, w = imread_any(C.map_image_path("gondwa")).shape[:2]
+    pts = np.vstack([l.points for l in place_layers("gondwa", True, True)])
+    check("all on the map image", bool(np.all((pts >= 0) & (pts <= [w, h]))), f"{pts.min(0)} {pts.max(0)} vs {w}x{h}")
+
+    # Names stay with their points through the minimap and the in-game map's filtering.
+    pts = np.array([[5, 5], [100, 100], [102, 101], [137, 20]], np.float64)
+    names = ("Corner", "Lake", "Lake shore", "Ridge")
+    mk = layout_layer(pts, 274, 274, "circle", 7, "Points of interest", "#ffd76a", "star", names)
+    check("minimap: names follow their points", [m.label for m in mk] == ["Lake", "Lake shore", "Ridge"],
+          str([m.label for m in mk]))
+    view = SimpleNamespace(fix=None, viewport=(50.0, 10.0, 300.0, 300.0))
+    loc = SimpleNamespace(full_to_minimap=lambda fix, p: np.asarray(p, np.float64))
+    mk = layout_view_layer(view, loc, pts, 400, 400, "Points of interest", "#ffd76a", "star", names=names)
+    check("in-game map: names follow their points after merging close ones",
+          [m.label for m in mk] == ["Lake", "Ridge"], str([m.label for m in mk]))
+
+    w_ = TrackerWorker.__new__(TrackerWorker)
+    w_._layers, w_._hoard, w_._hoard_cache = [], None, (None, None)
+    w_.cfg = {"layers": ["berry"], "points_of_interest": True, "lookouts": True}
+    w_._load_layers("riparia")
+    ids = [l.kind.id for l in w_._shown_layers()]
+    check("tracker shows them with the food", sorted(ids) == ["berry", "landmark", "lookout_tree", "poi"], str(ids))
+    lines = [e[0] for e in layer_legend(w_._shown_layers())]
+    check("legend lines", all(x in lines for x in ("Points of interest", "Landmarks", "Lookouts")), str(lines))
+    check("off by default", C.DEFAULTS.get("points_of_interest") is False and C.DEFAULTS.get("lookouts") is False)
+
+    print("places: drawing")
+    from PySide6.QtGui import QColor, QFont, QImage, QPainter
+    from PySide6.QtWidgets import QApplication
+
+    from potoverlay.markers import Marker
+    from potoverlay.overlay import draw_marker, draw_names
+    QApplication.instance() or QApplication(sys.argv)
+    for style in ("star", "smallstar", "eye"):
+        img = QImage(40, 40, QImage.Format_ARGB32)
+        img.fill(0)
+        p = QPainter(img)
+        draw_marker(p, 20, 20, Marker(20, 20, "#ffd76a", "x", True, style=style), 6, QColor("#ffd76a"), False)
+        p.end()
+        filled = sum(img.pixelColor(x, y).alpha() > 0 for x in range(40) for y in range(40))
+        check(f"'{style}' marker is drawn", filled > 30, f"{filled} px")
+    img = QImage(300, 120, QImage.Format_ARGB32)
+    img.fill(0)
+    p = QPainter(img)
+    p.setFont(QFont("Segoe UI", 8))
+    ms = [Marker(20, 30, "#ffd76a", "Lake", True, style="star"),
+          Marker(22, 31, "#fff1c2", "Overlapping spot", True, style="smallstar"),
+          Marker(20, 90, "#fff1c2", "Far spot", True, style="smallstar"),
+          Marker(150, 30, "#62e6c3", "Lookouts", True, style="eye")]
+    written = draw_names(p, ms, 0.0, 0.0, 6)
+    p.end()
+    check("names: points of interest first, overlapping ones left out, none for lookouts",
+          written == ["Lake", "Far spot"], str(written))
+
+
 def _tracked(db, lines):
     from potoverlay.quests import ActiveQuestTracker
     t = ActiveQuestTracker(db)
@@ -575,5 +662,6 @@ if __name__ == "__main__":
     test_quest_places()
     test_underwater()
     test_nesting()
+    test_places()
     print("\nALL PASSED" if failures == 0 else f"\n{failures} FAILED")
     sys.exit(1 if failures else 0)

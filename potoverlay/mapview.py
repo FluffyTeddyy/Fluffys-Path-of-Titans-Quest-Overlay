@@ -234,10 +234,12 @@ class MapWindowProbe:
 
 
 def layout_view_layer(view: MapView, locator: MapLocator, points, screen_w: int, screen_h: int,
-                      label: str, color: str, style: str, margin: float = 4, cell: float = 7.0) -> list[Marker]:
+                      label: str, color: str, style: str, margin: float = 4, cell: float = 7.0,
+                      names=()) -> list[Marker]:
     """Food layer (e.g. fish spawns) on the map screen: the points in the map window. Zoomed out,
     spots of one kind pile on top of each other; only one per `cell` px is drawn (drawing thousands
-    of overlapping markers costs a lot and shows nothing more). Zoomed in, every spot is drawn."""
+    of overlapping markers costs a lot and shows nothing more). Zoomed in, every spot is drawn.
+    `names`: one label per point (places), else every marker gets `label`."""
     pts = np.asarray(points, np.float64).reshape(-1, 2)
     if len(pts) == 0:
         return []
@@ -245,11 +247,12 @@ def layout_view_layer(view: MapView, locator: MapLocator, points, screen_w: int,
     vx0, vy0, vx1, vy1 = view.viewport
     x0, y0 = max(vx0, margin), max(vy0, margin)
     x1, y1 = min(vx1, screen_w - margin), min(vy1, screen_h - margin)
-    scr = scr[(scr[:, 0] >= x0) & (scr[:, 0] <= x1) & (scr[:, 1] >= y0) & (scr[:, 1] <= y1)]
-    if len(scr) and cell > 0:
-        _, first = np.unique(np.floor(scr / cell).astype(np.int64), axis=0, return_index=True)
-        scr = scr[np.sort(first)]
-    return [Marker(float(x), float(y), color, label, True, style=style) for x, y in scr]
+    idx = np.flatnonzero((scr[:, 0] >= x0) & (scr[:, 0] <= x1) & (scr[:, 1] >= y0) & (scr[:, 1] <= y1))
+    if len(idx) and cell > 0:
+        _, first = np.unique(np.floor(scr[idx] / cell).astype(np.int64), axis=0, return_index=True)
+        idx = idx[np.sort(first)]
+    return [Marker(float(scr[i, 0]), float(scr[i, 1]), color, names[i] if names else label, True, style=style)
+            for i in idx]
 
 
 def layout_view_markers(view: MapView, locator: MapLocator, quests: list[tuple],

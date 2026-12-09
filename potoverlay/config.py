@@ -118,6 +118,11 @@ DEFAULTS: dict = {
     # Fresh water as blue areas, named on the in-game map (tray: Food > Fresh water). Baked data in
     # data/freshwater/ (from VulnonaMAP; see potoverlay/freshwater.py).
     "fresh_water": False,
+    # Places (control panel > Places), from Potservers' map data: points of interest (named areas,
+    # starred at their middle) and the smaller landmarks inside them, each with its name...
+    "points_of_interest": False,
+    # ...and lookout points (eye markers; Potservers lists none on Panjura yet).
+    "lookouts": False,
     # Fish whose buff is shown next to the minimap (tray menu "Fish buffs"), e.g. ["pike"]. The list
     # and the buff values: potoverlay/fishbuffs.py, or data/fish_buffs.json once you edit them.
     "fish_buffs": [],

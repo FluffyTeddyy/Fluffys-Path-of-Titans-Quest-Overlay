@@ -62,6 +62,20 @@ def draw_marker(p: QPainter, x: float, y: float, m: Marker, r: float, default_co
             path.quadTo(x - s * 0.6, y - s, x + s, y - s * 0.6)
             path.quadTo(x + s * 0.6, y + s, x - s, y + s * 0.6)
             p.drawPath(path)
+        elif m.style in ("star", "smallstar"):  # points of interest, landmarks
+            outer = s * (1.35 if m.style == "star" else 1.05)
+            p.drawPolygon(QPolygonF([QPointF(x + math.sin(i * math.pi / 5) * (outer if i % 2 == 0 else outer * 0.45),
+                                             y - math.cos(i * math.pi / 5) * (outer if i % 2 == 0 else outer * 0.45))
+                                     for i in range(10)]))
+        elif m.style == "eye":  # lookouts: an eye with a dark pupil
+            path = QPainterPath()
+            path.moveTo(x - s * 1.2, y)
+            path.quadTo(x, y - s * 1.3, x + s * 1.2, y)
+            path.quadTo(x, y + s * 1.3, x - s * 1.2, y)
+            p.drawPath(path)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(20, 30, 30, alpha))
+            p.drawEllipse(QPointF(x, y), s * 0.36, s * 0.36)
         else:  # "dot"
             p.drawEllipse(QPointF(x, y), s * 0.7, s * 0.7)
         return
@@ -80,6 +94,34 @@ def draw_marker(p: QPainter, x: float, y: float, m: Marker, r: float, default_co
         p.drawPolygon(QPolygonF([tip, left, right]))
     if label and m.inside:
         draw_text(p, QPointF(x + r + 3, y + 4), m.label, col)
+
+
+NAMED_STYLES = ("star", "smallstar")  # places whose name is written next to them
+
+
+def draw_names(p: QPainter, markers: list, dx: float, dy: float, r: float) -> list[str]:
+    """Names of the points of interest and landmarks, right of their star. A name that would
+    overlap one already written is left out (zoomed out, they crowd together); points of interest
+    go first, so a landmark's name gives way to its area's. Returns the names written."""
+    fm = p.fontMetrics()
+    taken: list[QRectF] = []
+    written: list[str] = []
+    named = [m for m in markers if m.style in NAMED_STYLES and m.label]
+    right_edge = p.device().width() - 2 if p.device() else 1e9
+    for m in sorted(named, key=lambda m: m.style != "star"):
+        tw = fm.horizontalAdvance(m.label)
+        x = m.x + dx + r * 1.2 + 3
+        if x + tw > right_edge:  # no room on the right (screen or window edge): left of the star
+            x = m.x + dx - r * 1.2 - 3 - tw
+        pos = QPointF(x, m.y + dy + fm.ascent() / 2 - 1)
+        box = QRectF(pos.x() - 2, pos.y() - fm.ascent() - 1, tw + 4, fm.height() + 2)
+        if any(box.intersects(t) for t in taken):
+            continue
+        taken.append(box)
+        col = QColor(m.color) if QColor.isValidColorName(m.color) else QColor(235, 235, 235)
+        draw_text(p, pos, m.label, col)
+        written.append(m.label)
+    return written
 
 
 ZONE_FILL = QColor(40, 150, 255, 85)
@@ -218,6 +260,7 @@ class Overlay(_ClickThroughWindow):
             if m.style:
                 draw_marker(p, m.x + self.ox, m.y + self.oy, m, r * 0.9, self.cfg["default_marker_color"],
                             False, alpha=225)
+        draw_names(p, st.markers, self.ox, self.oy, r * 0.9)
         for m in st.markers:
             if not m.style:
                 draw_marker(p, m.x + self.ox, m.y + self.oy, m, r, self.cfg["default_marker_color"],
@@ -277,7 +320,8 @@ class MapScreenOverlay(_ClickThroughWindow):
     def set_state(self, state: OverlayState) -> None:
         # The map often sits still while it's open: if no marker moved a pixel or more since the
         # last repaint, skip repainting. With lots of food shown that's thousands of shapes saved.
-        kinds = (state.visible, tuple(state.legend), tuple((m.color, m.style, m.ring) for m in state.markers),
+        kinds = (state.visible, tuple(state.legend),
+                 tuple((m.color, m.style, m.ring, m.label if m.style in NAMED_STYLES else "") for m in state.markers),
                  tuple(len(z) for z in state.zones), state.clip is None)
         # Zones move with the map as a whole: one corner of each tells whether they moved.
         pos = np.array([(m.x, m.y) for m in state.markers] + [tuple(z[0]) for z in state.zones]
@@ -317,6 +361,7 @@ class MapScreenOverlay(_ClickThroughWindow):
         for m in st.markers:
             if m.style:
                 draw_marker(p, m.x, m.y, m, r * 0.8, self.cfg["default_marker_color"], False, alpha=175)
+        draw_names(p, st.markers, 0.0, 0.0, r * 0.8)
         for m in st.markers:
             if not m.style:
                 draw_marker(p, m.x, m.y, m, r, self.cfg["default_marker_color"], self.cfg["show_labels"])

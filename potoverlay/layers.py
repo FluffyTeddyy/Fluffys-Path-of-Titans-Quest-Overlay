@@ -1,5 +1,5 @@
-"""Always-on map layers that aren't quests: where food is (fish, insects, berries...). Toggled in
-the tray's "Food" menu. The points come from Potservers' map data (data/potservers/map_<map>.json,
+"""Always-on map layers that aren't quests: where food is (fish, insects, berries...), nest materials,
+and places (points of interest, lookouts). Toggled in the control panel. The points come from Potservers' map data (data/potservers/map_<map>.json,
 downloaded by setup), in the same pixel frame as the quests.
 """
 from __future__ import annotations
@@ -119,6 +119,7 @@ def hoard_kinds(markers: list[dict], items) -> list[str]:
 class Layer:
     kind: LayerKind
     points: np.ndarray  # Nx2, full-size map image pixels
+    names: tuple = ()   # one per point, drawn next to it (places); empty for food
 
 
 def layer_legend(layers: list["Layer"]) -> list[tuple[str, str, str]]:
@@ -188,6 +189,46 @@ def nest_layers(map_name: str) -> list[Layer]:
     # True item colours: the shapes already tell the look-alikes apart.
     return [Layer(LayerKind(k, label, item_color(k) or "#d9d7c0", style, "Nesting"), to_image(map_name, pts[k]))
             for k, label, style in NEST_MATERIALS if k in pts]
+
+
+# Places (control panel > Places), from Potservers' map data: points of interest are the named
+# areas of the map ("regions", marked at their middle), landmarks the smaller named spots you
+# discover inside them ("landmarks"), lookouts the lookout points ("lookout_tree" markers).
+POI_KIND = LayerKind("poi", "Points of interest", "#ffd76a", "star", "Places")
+LANDMARK_KIND = LayerKind("landmark", "Landmarks", "#fff1c2", "smallstar", "Places")
+LOOKOUT_KIND = LayerKind("lookout_tree", "Lookouts", "#62e6c3", "eye", "Places")
+
+
+def _named(map_name: str, entries: list, key: str) -> tuple[np.ndarray, tuple]:
+    entries = [e for e in entries if e.get(key) and len(e[key]) == 2 and e.get("name")]
+    if not entries:
+        return np.zeros((0, 2)), ()
+    return to_image(map_name, [e[key] for e in entries]), tuple(e["name"] for e in entries)
+
+
+def place_layers(map_name: str, poi: bool, lookouts: bool) -> list[Layer]:
+    """Points of interest and landmarks (with their names), and lookouts, on this map."""
+    data = _map_data(map_name)
+    if not data or not (poi or lookouts):
+        return []
+    out = []
+    if poi:
+        for kind, entries, key in ((POI_KIND, data.get("regions") or [], "center"),
+                                   (LANDMARK_KIND, data.get("landmarks") or [], "position")):
+            pts, names = _named(map_name, entries, key)
+            if len(pts):
+                out.append(Layer(kind, pts, names))
+    if lookouts:
+        pts = [m["points"] for m in data.get("markers", []) if m["id"] == LOOKOUT_KIND.id and m.get("points")]
+        if pts:
+            out.append(Layer(LOOKOUT_KIND, to_image(map_name, np.vstack([np.asarray(p, np.float64).reshape(-1, 2)
+                                                                         for p in pts]))))
+    return out
+
+
+def place_counts(map_name: str) -> dict[str, int]:
+    """How many points of interest, landmarks and lookouts the map data has (control panel)."""
+    return {l.kind.id: len(l.points) for l in place_layers(map_name, True, True)}
 
 
 def hoard_type(label: str) -> str:

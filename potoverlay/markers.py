@@ -126,9 +126,10 @@ def _edge_point(dx: float, dy: float, w: int, h: int, shape: str, margin: float)
 
 
 def layout_layer(points, w: int, h: int, shape: str, margin: float, label: str, color: str,
-                 style: str) -> list[Marker]:
+                 style: str, names=()) -> list[Marker]:
     """Markers for an always-on layer (e.g. fish spawns): the points inside the minimap only, no
-    edge arrows (there are hundreds of spawns around the map)."""
+    edge arrows (there are hundreds of spawns around the map). `names`: one label per point
+    (places), else every marker gets `label`."""
     pts = np.asarray(points, np.float64).reshape(-1, 2)
     if len(pts) == 0:
         return []
@@ -138,7 +139,8 @@ def layout_layer(points, w: int, h: int, shape: str, margin: float, label: str, 
     else:
         inside = ((pts[:, 0] >= margin) & (pts[:, 0] <= w - margin)
                   & (pts[:, 1] >= margin) & (pts[:, 1] <= h - margin))
-    return [Marker(float(x), float(y), color, label, True, style=style) for x, y in pts[inside]]
+    return [Marker(float(pts[i, 0]), float(pts[i, 1]), color, names[i] if names else label, True, style=style)
+            for i in np.flatnonzero(inside)]
 
 
 def layout_markers(

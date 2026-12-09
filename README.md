@@ -5,7 +5,7 @@
 <h1 align="center">Path of Titans Quest Overlay</h1>
 
 <p align="center">
-  <b>Path of Titans Quest Overlay shows where your quest items are.</b> It's a free Windows overlay that marks quest items, food, fresh water and nest materials on your <b>minimap</b> and the <b>in-game map</b>.
+  <b>Path of Titans Quest Overlay shows where your quest items are.</b> It's a free Windows overlay that marks quest items, food, fresh water, nest materials, points of interest and lookouts on your <b>minimap</b> and the <b>in-game map</b>.
 </p>
 
 <p align="center"><sub>Latest version: 1.2.3, released December 2026</sub></p>
@@ -65,9 +65,13 @@ Every spawn of the seven nest materials (bones, branches, kelp, mud, reeds, rock
 
 <p align="center"><img src="docs/images/map-nesting.jpg" alt="In-game map with nest material markers: bones, branches, rocks, mud, roots, reeds and kelp" width="90%"></p>
 
+### Points of interest and lookouts
+
+On the control panel's **Places** page: **Points of interest** puts a gold star with its name on every named area of the map (Riparia, Gondwa and Panjura, including Panjura's waystones and havens), and a smaller star with its name on each landmark you can discover inside them. **Lookouts** puts an eye on every lookout tree you can climb (Gondwa and Riparia; none are listed for Panjura yet). Both show on the minimap and the in-game map.
+
 ### One control panel
 
-Click the overlay's icon in the system tray for the control panel: what it's doing right now, your active quests with their marker colours, and every option on its own page (quests, food & water, fish buffs, map, settings).
+Click the overlay's icon in the system tray for the control panel: what it's doing right now, your active quests with their marker colours, and every option on its own page (quests, food & water, places, fish buffs, map, settings).
 
 <p align="center">
   <img src="docs/images/panel-home.png" alt="Control panel Home page: tracking you on Riparia, with the map, your quests in their marker colours and quick switches" width="49%">
@@ -98,7 +102,7 @@ Windows shows *"Windows protected your PC"* the first time, as it does for any n
 Download **`PoT-Quest-Overlay-<version>-Python.zip`** instead, unzip it and double-click **`run.bat`**. The first start finds Python 3.12 (or offers to install it) and downloads the packages (about 150 MB) and the maps. It runs the same code and updates itself the same way.
 </details>
 
-The overlay lives in the system tray (bottom right): **click its icon for the control panel**, with food, fresh water, nesting mode, fish buffs, maps and settings. **F8** shows or hides the markers, **F9** re-reads your quest list. Control panel → Settings → *Desktop shortcut* starts it together with the game.
+The overlay lives in the system tray (bottom right): **click its icon for the control panel**, with food, fresh water, nesting mode, points of interest, lookouts, fish buffs, maps and settings. **F8** shows or hides the markers, **F9** re-reads your quest list. Control panel → Settings → *Desktop shortcut* starts it together with the game.
 
 ## FAQ
 
@@ -141,7 +145,7 @@ It works on Riparia, Gondwa and Panjura, the maps with spawn and quest data on P
 <details>
 <summary><b>Where does the data come from?</b></summary>
 
-Map images, spawn points and quests come from [Potservers](https://potservers.net). Fresh water is guided by [VulnonaMAP](https://vulnona.com/game/map/) by Coco.N. Marker colours were measured from the game's own item icons. Spawns the game removes at load (some critter burrows) are left out.
+Map images, spawn points, quests, points of interest and lookouts come from [Potservers](https://potservers.net). Fresh water is guided by [VulnonaMAP](https://vulnona.com/game/map/) by Coco.N. Marker colours were measured from the game's own item icons. Spawns the game removes at load (some critter burrows) are left out.
 </details>
 
 ## Found a problem?

@@ -33,7 +33,7 @@ from .locator import Fix, MapLocator, StillMinimap, build_minimap_mask  # noqa: 
 from .mapdetect import MultiMapTracker  # noqa: E402
 from .mapview import MapScreenDetector, MapWindowProbe, layout_view_layer, layout_view_markers  # noqa: E402
 from .layers import (HOARD_LISTS, hoard_layer, hoard_type,  # noqa: E402
-                     NEST_KINDS, Layer, layer_legend, load_layers, nest_layers, spawn_index)
+                     NEST_KINDS, Layer, layer_legend, load_layers, nest_layers, place_layers, spawn_index)
 from .markers import OverlayState, assign_colors, item_color, layout_layer, layout_markers  # noqa: E402
 from .overlay import MapScreenOverlay, Overlay  # noqa: E402
 from .panel import ControlPanel  # noqa: E402
@@ -157,6 +157,7 @@ class TrackerWorker(QThread):
 
     def _load_layers(self, map_name: str) -> None:
         self._layers = load_layers(map_name, list(self.cfg.get("layers") or []))
+        self._places = place_layers(map_name, bool(self.cfg.get("points_of_interest")), bool(self.cfg.get("lookouts")))
         self._spawns = spawn_index(map_name)
         self._underwater = underwater.load(map_name)
         self._layers_map = map_name
@@ -168,9 +169,9 @@ class TrackerWorker(QThread):
                 log.exception("Could not work out fresh water for %s", map_name)
 
     def _shown_layers(self) -> list:
-        """Food layers, nest materials (nesting mode), plus every item of the Hoard event (Gemstones,
-        Beachcomber...) in the quest list."""
-        base = self._layers
+        """Food layers, places (points of interest, lookouts), nest materials (nesting mode), plus every
+        item of the Hoard event (Gemstones, Beachcomber...) in the quest list."""
+        base = self._layers + getattr(self, "_places", [])
         if self.cfg.get("nesting_mode") or getattr(self, "_nest_quest", False):
             if getattr(self, "_nest_cache", (None, None))[0] != self._layers_map:
                 self._nest_cache = (self._layers_map, nest_layers(self._layers_map))
@@ -238,10 +239,10 @@ class TrackerWorker(QThread):
         items = [(name, colors.get(name) or q.color or self.cfg["default_marker_color"], q.points, q.targets)
                  for q, name in shown]
         markers = layout_view_markers(view, locator, items, mon["width"], mon["height"])
-        for layer in self._shown_layers():  # food, Hoard items
+        for layer in self._shown_layers():  # food, places, Hoard items
             k = layer.kind
             markers += layout_view_layer(view, locator, layer.points, mon["width"], mon["height"],
-                                         k.label, k.color, k.style)
+                                         k.label, k.color, k.style, names=layer.names)
         legend = self._legend(colors)
         vx0, vy0 = max(0.0, view.viewport[0]), max(0.0, view.viewport[1])
         vx1, vy1 = min(float(mon["width"]), view.viewport[2]), min(float(mon["height"]), view.viewport[3])
@@ -452,10 +453,10 @@ class TrackerWorker(QThread):
                 ]
                 arrows = cfg["show_offscreen_arrows"] and not self.show_all
                 markers = layout_markers(items, w, h, shape, cfg["marker_radius"], arrows)
-                for layer in self._shown_layers():  # food, Hoard items
+                for layer in self._shown_layers():  # food, places, Hoard items
                     k = layer.kind
                     markers += layout_layer(locator.full_to_minimap(f, layer.points), w, h, shape,
-                                            cfg["marker_radius"] + 1, k.label, k.color, k.style)
+                                            cfg["marker_radius"] + 1, k.label, k.color, k.style, layer.names)
                 if self.show_all:
                     status = "showing all quests"
                 else:
@@ -1193,6 +1194,18 @@ class App:
         """Fresh water: blue areas on the minimap and the in-game map. Applied live, like food."""
         self.cfg["fresh_water"] = on
         self._save_cfg_key("fresh_water", on)
+        self._layers_changed()
+
+    def set_points_of_interest(self, on: bool) -> None:
+        """Places: points of interest and landmarks, with their names. Applied live, like food."""
+        self.cfg["points_of_interest"] = bool(on)
+        self._save_cfg_key("points_of_interest", bool(on))
+        self._layers_changed()
+
+    def set_lookouts(self, on: bool) -> None:
+        """Places: lookout points. Applied live, like food."""
+        self.cfg["lookouts"] = bool(on)
+        self._save_cfg_key("lookouts", bool(on))
         self._layers_changed()
 
     def _layers_changed(self) -> None:

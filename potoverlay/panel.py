@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (QAbstractButton, QApplication, QButtonGroup, QFra
 from . import applog
 from . import config as C
 from . import fishbuffs
-from .layers import FOOD_GROUPS, available_kinds
+from .layers import FOOD_GROUPS, LOOKOUT_KIND, POI_KIND, available_kinds, place_counts
 from .locator import imread_any
 from .markers import Marker, item_color
 from .overlay import draw_marker
@@ -358,7 +358,7 @@ class _LogBridge(QObject):
 
 # ---------- the window ----------
 class ControlPanel(QWidget):
-    PAGES = ["Home", "Quests", "Food & water", "Fish buffs", "Map", "Settings", "Log", "About"]
+    PAGES = ["Home", "Quests", "Food & water", "Places", "Fish buffs", "Map", "Settings", "Log", "About"]
 
     def __init__(self, app):
         super().__init__(None, Qt.Window)
@@ -379,7 +379,7 @@ class ControlPanel(QWidget):
         root.addWidget(self._sidebar())
         self.stack = QStackedWidget()
         root.addWidget(self.stack, 1)
-        for build in (self._home, self._quests, self._food, self._buffs, self._maps, self._settings, self._log,
+        for build in (self._home, self._quests, self._food, self._places, self._buffs, self._maps, self._settings, self._log,
                       self._about):
             self.stack.addWidget(build())
         self.nav_buttons[0].setChecked(True)
@@ -477,7 +477,11 @@ class ControlPanel(QWidget):
                                  self.app.set_map_screen_mode)
         self.row_nest_q = OptionRow("Nesting mode", "Every nest material on the map.", self.app.set_nesting_mode)
         self.row_water_q = OptionRow("Fresh water", "Lakes and rivers you can drink from.", self.app.set_fresh_water)
-        add_rows(kl, (self.row_show, self.row_map, self.row_nest_q, self.row_water_q))
+        self.row_poi_q = OptionRow("Points of interest", "Named places, with their names.",
+                                   self.app.set_points_of_interest)
+        self.row_lookout_q = OptionRow("Lookouts", "Lookout trees to climb.", self.app.set_lookouts)
+        add_rows(kl, (self.row_show, self.row_map, self.row_nest_q, self.row_water_q, self.row_poi_q,
+                      self.row_lookout_q))
         kl.addStretch(1)
         cols.addWidget(quick, 2)
         lay.addLayout(cols)
@@ -612,6 +616,23 @@ class ControlPanel(QWidget):
         if event.type() == QEvent.Resize and hasattr(self, "_food_scroll") and obj is self._food_scroll.viewport():
             self._fit_food_cards()
         return super().eventFilter(obj, event)
+
+    def _places(self) -> QWidget:
+        scroll, lay = page("Places", "Named places and lookouts, on the minimap and the in-game map. From Potservers' "
+                           "map data, which comes with the quest data.")
+        c, cl = section("Show")
+        self.row_poi = OptionRow("Points of interest", "A gold star with the name of each named area, and a small star "
+                                 "with the name of each landmark you can discover inside them. Names that would "
+                                 "overlap another one are left out.", self.app.set_points_of_interest,
+                                 icon=marker_icon(POI_KIND.style, POI_KIND.color))
+        self.row_lookout = OptionRow("Lookouts", "An eye on every lookout tree you can climb.", self.app.set_lookouts,
+                                     icon=marker_icon(LOOKOUT_KIND.style, LOOKOUT_KIND.color))
+        add_rows(cl, (self.row_poi, self.row_lookout))
+        self.places_count = label("", "small", wrap=True)
+        cl.addWidget(self.places_count)
+        lay.addWidget(c)
+        lay.addStretch(1)
+        return scroll
 
     def _buffs(self) -> QWidget:
         scroll, lay = page("Fish buffs", "Switch a fish on and a reminder of its buff shows left of the minimap (and in the "
@@ -842,6 +863,11 @@ class ControlPanel(QWidget):
             r.set(cfg.get("nesting_mode"))
         for r in (self.row_water, self.row_water_q):
             r.set(cfg.get("fresh_water"))
+        for r in (self.row_poi, self.row_poi_q):
+            r.set(cfg.get("points_of_interest"))
+        for r in (self.row_lookout, self.row_lookout_q):
+            r.set(cfg.get("lookouts"))
+        self.places_count.setText(self._places_text(cfg.get("active_map", "")))
         self.row_show_all.set(cfg.get("show_all_quests"))
         self.row_underwater.set(cfg.get("hide_underwater"))
         self.row_all_spawns.set(cfg.get("map_all_item_spawns"))
@@ -884,6 +910,20 @@ class ControlPanel(QWidget):
             if current is None else
             f"Minimap {cfg['tracking_fps']:g} times a second, in-game map {cfg['map_screen_fps']:g}.")
         self.sync_live()
+
+    @staticmethod
+    def _places_text(map_name: str) -> str:
+        """How many places the active map has, so an empty layer isn't a mystery."""
+        if not map_name:
+            return ""
+        n = place_counts(map_name)
+        if not any(n.values()):
+            return f"No places for {map_name.title()} yet: they come with the next quest data update."
+        text = (f"On {map_name.title()}: {n.get('poi', 0)} points of interest, {n.get('landmark', 0)} landmarks "
+                f"and {n.get('lookout_tree', 0)} lookouts.")
+        if not n.get("lookout_tree"):
+            text += " Potservers lists no lookouts on this map yet."
+        return text
 
     def sync_live(self) -> None:
         """Status, active quests and quest data: things that change while you play."""
