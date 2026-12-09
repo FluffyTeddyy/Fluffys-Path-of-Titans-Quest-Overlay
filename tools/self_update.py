@@ -9,6 +9,7 @@ Your own files are never touched: config.json, the .venv, the map images and dow
 quest log, your fish buff values, and quests you made in the quest editor. Anything going wrong
 leaves the current version in place. A git checkout isn't updated (git does that).
 Then unused package files are removed (tools.trim_install; quick when there's nothing to do).
+Skipped while the overlay is running (potoverlay.instance): starting it again only opens its panel.
 
 The updater itself is shared with other apps: appkit/self_update.py (see appkit/SOURCE.txt).
 Turn it off with "check_for_app_updates": false in config.json.
@@ -24,7 +25,12 @@ sys.path.insert(0, str(ROOT))
 
 def main() -> int:
     from appkit import self_update
+    from potoverlay import instance
     from potoverlay.appinfo import APP
+    if "--check" not in sys.argv[1:] and instance.running():
+        # Its files are in use, and starting again only opens its control panel: update next time.
+        print("The overlay is already running: not updating now", flush=True)
+        return 0
     code = self_update.main(APP)
     if "--check" not in sys.argv[1:]:
         trim()

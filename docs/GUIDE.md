@@ -42,6 +42,8 @@ Each release has two zips with the same code and the same features:
 
 Control panel → Settings → **Desktop shortcut**. That shortcut opens the Alderon Games Launcher and the overlay together; click Play as usual. (The launcher has to start the game itself: it signs you in each time, so the game can't be started directly.) Until the game is running the overlay doesn't look at your screen at all, it only checks every 3 seconds whether the game's process exists; then it starts tracking, and it closes when you quit the game. The launcher is found wherever it's installed (its Windows uninstall entry or its `alderon-games://` link), and the shortcut gets its icon. No console window opens: the shortcut starts `tools.launch` with Python's windowless `pythonw.exe` (the update check, then the overlay). A shortcut made by an older version is updated to this by itself the next time the overlay starts. Plain `run.bat` works too: it shows a console for the update check only, then closes.
 
+Only one overlay runs at a time. Starting it again while it's running (any shortcut, `run.bat` or the exe) opens the running overlay's control panel instead of a second copy, and skips the update check until the next start; the game shortcut then only opens the Alderon Games Launcher. (A second copy used to draw every marker and the map legend twice, a few pixels apart, and couldn't use the hotkeys.)
+
 ## Log
 
 The overlay's messages (updates, map found, quests read, problems) are on the control panel's **Log** page, live, and saved to `data\overlay.log` (1 MB at most, plus one older file). *Copy all* puts them on the clipboard for a problem report. If the overlay ever fails to start, a message box shows the last lines; a hard crash also leaves its details in `data\overlay-crash.log`.
@@ -127,6 +129,7 @@ All settings are listed with comments in [potoverlay/config.py](../potoverlay/co
 | `python -m tests.test_self_update` | The Python edition's updater against a fake release: your settings, maps and own quests kept |
 | `python -m tests.test_launch` | Starting without a console: the launcher, its log and error message, the desktop shortcut, run.bat |
 | `python -m tests.test_gamelaunch` | Starting with the game (the desktop shortcut): finding the Alderon launcher, waiting for the game without screen capture, quitting when it closes |
+| `python -m tests.test_instance` | One overlay at a time: a second start opens the running one's control panel instead, and doesn't update its files |
 | `python -m tests.test_focus` | The overlay stays on while the game is in view but another window has the focus |
 | `python -m tests.test_refresh` | F9 quest refresh, the quest log, and that F9 can be registered |
 | `python -m tests.test_layers` | Food layers: data (fish spawns are on water), placement, the Food menu, no needless repaints |

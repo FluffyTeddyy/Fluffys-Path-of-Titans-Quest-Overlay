@@ -26,7 +26,7 @@ from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon 
 
 from . import config as C  # noqa: E402
 from . import fishbuffs, freshwater, gamelaunch  # noqa: E402
-from . import applog, appicon, underwater  # noqa: E402
+from . import applog, appicon, instance, underwater  # noqa: E402
 from .appicon import make_icon  # noqa: E402
 from .capture import ScreenGrabber  # noqa: E402
 from .locator import Fix, MapLocator, StillMinimap, build_minimap_mask  # noqa: E402
@@ -741,9 +741,10 @@ class App:
     GAME_CHECK_MS = 3000         # with_game: how often the process list is checked
     GIVE_UP_WAITING_S = 30 * 60  # with_game: quit if the game never starts
 
-    def __init__(self, qapp: QApplication, with_game: bool = False):
+    def __init__(self, qapp: QApplication, with_game: bool = False, guard: instance.Guard | None = None):
         self.qapp = qapp
         self.with_game = with_game
+        self.guard = guard  # held while running: a second start opens our control panel instead
         # with_game: True until Path of Titans is running; no screen capture meanwhile.
         self.waiting_for_game = with_game and not gamelaunch.game_running()
         self._game_misses = 0
@@ -823,6 +824,10 @@ class App:
             self._panel_auto = True
             QTimer.singleShot(300, self.open_panel)
         QTimer.singleShot(1500, self._after_start)
+        if guard is not None:  # started again while running: open the control panel
+            self._show_timer = QTimer()
+            self._show_timer.timeout.connect(self._check_show_request)
+            self._show_timer.start(500)
 
         # Newer quest data out (e.g. after a game patch)? One quick request, in the background.
         self._msg_is_update = False
@@ -831,6 +836,11 @@ class App:
         self.updater.available.connect(self.on_data_update)
         if self.cfg.get("check_for_data_updates", True):
             self.updater.check()
+
+    def _check_show_request(self) -> None:
+        if self.guard is not None and self.guard.show_requested():
+            log.info("Started again while running: opening the control panel")
+            self.open_panel()
 
     def _check_game(self) -> None:
         """with_game: start when Path of Titans is running, quit when it's closed. Only looks at the
@@ -1379,7 +1389,20 @@ def main() -> int:
     args = sys.argv[1:]
     sys.argv = [a for a in sys.argv if a != exe_update.SKIP_FLAG]
     applog.setup()  # data/overlay.log and the control panel's Log page (there may be no console)
-    log.info("PoT Quest Overlay %s starting%s", C.app_version(), " (with the game)" if "--with-game" in sys.argv else "")
+    with_game = "--with-game" in sys.argv
+    log.info("PoT Quest Overlay %s starting%s", C.app_version(), " (with the game)" if with_game else "")
+    # One overlay at a time (a second one drew every marker and the legend twice). Checked before
+    # the exe's update, so a second start never replaces the running one's files.
+    guard = instance.acquire()
+    if guard is None:
+        if with_game:  # the "Path of Titans + Overlay" shortcut: still open the game's launcher
+            log.info("The overlay is already running: only opening the Alderon Games Launcher")
+            if not gamelaunch.game_running():
+                gamelaunch.start_launcher()
+        else:
+            log.info("The overlay is already running: opening its control panel instead")
+            instance.ask_to_show()
+        return 0
     # Create Qt before anything else touches the screen: Qt sets the process's DPI awareness
     # (per-monitor v2), and Windows only allows that once. Setting it earlier ourselves made Qt
     # print "SetProcessDpiAwarenessContext() failed: Access is denied".
@@ -1400,5 +1423,5 @@ def main() -> int:
     # Screen positions are worked out for any resolution (C.apply_layout, in App).
     # --with-game (the "Path of Titans + Overlay" desktop shortcut): open the Alderon launcher,
     # wait for the game without capturing the screen, and quit when the game closes.
-    app = App(qapp, with_game="--with-game" in sys.argv)  # noqa: F841 (keeps everything alive)
+    app = App(qapp, with_game=with_game, guard=guard)  # noqa: F841 (keeps everything alive)
     return qapp.exec()
