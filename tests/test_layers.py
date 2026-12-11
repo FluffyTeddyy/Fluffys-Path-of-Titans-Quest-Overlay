@@ -88,7 +88,7 @@ def test_toggle() -> None:
     tmp = Path(tempfile.mkdtemp(prefix="potoverlay_layers_"))
     cfg = json.loads(C.CONFIG_PATH.read_text(encoding="utf-8"))
     cfg.update(toggle_hotkey="", refresh_hotkey="", check_for_data_updates=False, layers=[], fish_buffs=[],
-               fresh_water=False, active_map="riparia")
+               fresh_water=False, points_of_interest=False, lookouts=False, active_map="riparia")
     (tmp / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
     C.CONFIG_PATH = tmp / "config.json"
     qapp = QApplication.instance() or QApplication(sys.argv)
