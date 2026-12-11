@@ -298,221 +298,237 @@ class TrackerWorker(QThread):
         # Same for the in-game map window: a patch in its middle tells whether it was panned.
         map_still = StillMinimap(np.full((MAP_PATCH, MAP_PATCH), 255, np.uint8))
         last_view = None  # (view, when found, patch region)
+        errors = 0  # frames that failed (logged, then tracking carries on)
         while not self._stop:
-            t0 = time.perf_counter()
-            with self._lock:
-                if self._map_dirty:  # map picked by hand in the tray menu
-                    maps.set_active(self._map_name)
-                    last_fix = None
-                    db, index, smooth = self.db, self.db.by_key(), None
-                    self._load_layers(self._map_name)
-                    self._map_dirty = False
-                if getattr(self, "_map_search", False):
-                    maps.request_search(time.perf_counter())
-                    self._map_search = False
-                if self._layers_dirty:
-                    self._load_layers(maps.active or self._map_name)
-                    self._layers_dirty = False
+            try:
+                t0 = time.perf_counter()
+                with self._lock:
+                    if self._map_dirty:  # map picked by hand in the tray menu
+                        maps.set_active(self._map_name)
+                        last_fix = None
+                        db, index, smooth = self.db, self.db.by_key(), None
+                        self._load_layers(self._map_name)
+                        self._map_dirty = False
+                    if getattr(self, "_map_search", False):
+                        maps.request_search(time.perf_counter())
+                        self._map_search = False
+                    if self._layers_dirty:
+                        self._load_layers(maps.active or self._map_name)
+                        self._layers_dirty = False
 
-            if not game_shown(cfg, mon, mm):
+                if not game_shown(cfg, mon, mm):
+                    self.state_ready.emit(OverlayState(False))
+                    if on_map_screen:
+                        on_map_screen = False
+                        self._leave_map_screen()
+                    _sleep_until(t0 + 0.3, lambda: self._stop)
+                    continue
+
+                # ---- In-game map screen open: follow its pan/zoom until it closes ----
+                if on_map_screen:
+                    locator = maps.locator(maps.active)
+                    view = None
+                    # The map sitting still (not panned or zoomed): only look at the title bar (is it
+                    # still open?) and a patch in the middle of the map (did it move?), in one small
+                    # capture, ~30 times a second. Closing then hides the markers within a frame or two.
+                    if probe_learned and last_view is not None and time.perf_counter() - last_view[1] < STILL_REUSE_S:
+                        strip_img, patch = grab.grab_many([probe.region, last_view[2]])
+                        s = probe.score_image(strip_img)
+                        if s is not None and s < probe.CLOSED:
+                            view_misses = 99  # the window's title bar is gone: closed
+                        elif map_still.same(patch):
+                            _sleep_until(t0 + MAP_STILL_PERIOD_S, lambda: self._stop)
+                            continue
+                    if view_misses < 99:
+                        screen = grab.grab()  # one capture; the title-bar strip is cut from it
+                        t_cap = time.perf_counter()
+                        s = probe.score_image(probe.crop(screen)) if probe_learned else None
+                        if s is not None and s < probe.CLOSED:
+                            view_misses = 99  # the window's title bar is gone: closed, no need to wait
+                        else:
+                            view = detector.detect(locator, screen) if locator else None
+                        self._mlog(f"map open: capture {(t_cap - t0) * 1000:.0f} ms, title bar "
+                                   + ("not learned" if s is None else f"{s:.2f}")
+                                   + (", map found" if view is not None else ", map NOT found")
+                                   + f", frame took {(time.perf_counter() - t0) * 1000:.0f} ms")
+                    else:
+                        self._mlog(f"map still: title bar {s:.2f}, closed")
+                    if view is not None:
+                        view_misses = 0
+                        view_frames += 1
+                        self._emit_view(view, locator, db, index, last_player, mon)
+                        patch_r = _center_patch(view.viewport, mon)
+                        map_still.remember(screen[patch_r["y"]:patch_r["y"] + patch_r["h"],
+                                                  patch_r["x"]:patch_r["x"] + patch_r["w"]])
+                        last_view = (view, time.perf_counter(), patch_r)
+                        if not probe_learned and view_frames >= 3:  # viewport has settled by now
+                            probe_learned = probe.learn(screen, view.viewport)
+                    else:
+                        last_view = None
+                        view_misses += 1
+                        # Hide straight away so stale markers never hang around; give the matcher one
+                        # more try before leaving map mode (a single frame can fail mid-zoom).
+                        self.view_ready.emit(OverlayState(False))
+                        self._mlog("markers hidden")
+                        if view_misses >= 2:  # map closed
+                            self._mlog("left map mode (" + ("title bar gone" if view_misses >= 99 else "no match twice")
+                                       + "), minimap markers back")
+                            on_map_screen = False
+                            detector.reset_viewport()
+                            inlier_hist.clear()
+                            last_probe = time.perf_counter()
+                            self._leave_map_screen()
+                            if locator:
+                                locator.reset()
+                    busy = time.perf_counter() - t0
+                    _sleep_until(t0 + max(1.0 / max(1.0, float(cfg["map_screen_fps"])), busy), lambda: self._stop)
+                    continue
+                if maps.locator(maps.active) is None and not maps.auto:
+                    err = maps.errors.get(maps.active, "no map selected")
+                    self.state_ready.emit(OverlayState(True, False, [], err))
+                    _sleep_until(t0 + 0.5, lambda: self._stop)
+                    continue
+
+                # The minimap and the map window's title-bar strip in one capture (each capture waits
+                # for a screen refresh, so two would cost twice the time).
+                if cfg["map_screen_mode"] and probe.ready:
+                    img, strip = grab.grab_many([mm, probe.region])
+                else:
+                    img, strip = grab.grab(mm), None
+                now = time.perf_counter()
+                s = probe.score_image(strip) if cfg["map_screen_mode"] else None
+                title_bar = s is not None and s >= probe.OPEN and maps.locator(maps.active) is not None
+                reused = (not title_bar and last_fix is not None and last_fix[0] == maps.active
+                          and now - last_fix[2] < STILL_REUSE_S and still.same(img))
+                if title_bar:
+                    # The map window is opening: take the minimap's markers off right away (finding the
+                    # map in the window takes ~170 ms more) and don't match the minimap this frame.
+                    self.state_ready.emit(OverlayState(False))
+                    self._mlog(f"title bar seen ({s:.2f}): minimap markers off")
+                    name, locator, fix, switched = maps.active, maps.locator(maps.active), None, False
+                elif reused:
+                    name, locator, fix, switched = maps.active, maps.locator(maps.active), last_fix[1], False
+                else:
+                    name, locator, fix, switched = maps.step(img, mask, mm_upscale, now)
+                    if fix is not None:
+                        still.remember(img)
+                        last_fix = (name, fix, now)
+                    else:
+                        last_fix = None
+                if switched:
+                    db = load_db(name)
+                    index, smooth = db.by_key(), None
+                    self._load_layers(name)
+                    with self._lock:
+                        self._map_name, self.db = name, db
+                    self.map_detected.emit(name, db)
+                if fix is not None:
+                    smooth = _blend(smooth, fix.M, float(cfg["smoothing"]), w, h)
+                    last_ok = now
+                    # Where the player is (minimap centre), unsmoothed.
+                    self.position = {"map": name, "player": locator.work_to_full(fix.apply([[w / 2.0, h / 2.0]]))[0],
+                                     "time": time.monotonic(), "minimap": img,
+                                     "map_px_per_minimap_px": float(fix.scale) / locator.work_scale}
+                elif smooth is not None and now - last_ok > cfg["lost_after_s"]:
+                    smooth = None
+                    if locator:
+                        locator.reset()
+
+                if title_bar:
+                    pass  # map window opening: the minimap markers stay off
+                elif smooth is not None:
+                    f = Fix(smooth, 0, 0)
+                    player = locator.work_to_full(f.apply([[w / 2.0, h / 2.0]]))[0]
+                    last_player = player
+                    # Map pixels from the minimap's centre to its corner: quest items that close are shown.
+                    self._near_radius = 0.5 * math.hypot(w, h) * f.scale / locator.work_scale
+                    if self.show_all:
+                        shown = [(q, q.name) for q in db.quests if q.points or q.targets]
+                    else:
+                        shown = pick_labeled(self.active, index, player, self._near(player))
+                    shown = self._dry(shown)
+                    colors = {} if self.show_all else assign_colors([name for _, name in shown], item_colors(shown))
+                    items = [
+                        (name, colors.get(name) or q.color or cfg["default_marker_color"],
+                         locator.full_to_minimap(f, q.points), locator.full_to_minimap(f, q.targets))
+                        for q, name in shown
+                    ]
+                    arrows = cfg["show_offscreen_arrows"] and not self.show_all
+                    markers = layout_markers(items, w, h, shape, cfg["marker_radius"], arrows)
+                    for layer in self._shown_layers():  # food, places, Hoard items
+                        k = layer.kind
+                        markers += layout_layer(locator.full_to_minimap(f, layer.points), w, h, shape,
+                                                cfg["marker_radius"] + 1, k.label, k.color, k.style, layer.names)
+                    if self.show_all:
+                        status = "showing all quests"
+                    else:
+                        n = len({it[1] for it in self.active if isinstance(it, tuple)} or {nm for _, nm in shown})
+                        status = f"{n} active quest" + ("" if n == 1 else "s")
+                    zones = self._zones(lambda pts: locator.full_to_minimap(f, pts), 0, 0, w, h)
+                    self.state_ready.emit(OverlayState(True, True, markers, status, self._legend(colors), zones=zones))
+                else:
+                    if maps.searching:
+                        status = f"searching... (trying {maps.searching})"
+                    elif maps.auto and maps.locked:
+                        key = cfg.get("refresh_hotkey") or "tray: Refresh"
+                        status = f"minimap not found ({key}: check other maps)"
+                    else:
+                        status = "searching map..."
+                    self.state_ready.emit(OverlayState(True, False, [], status))
+
+                # Has the in-game map been opened? It's a window, and half the minimap still shows beside
+                # it, so the minimap may keep matching (just with far fewer features). The full check
+                # (~70 ms) runs when:
+                #  - the remembered strip of the map window's title bar is on screen (instant, ~1 ms),
+                #  - its match suddenly got much weaker than usual,
+                #  - the minimap has been lost for a moment (menus, loading: at most every 0.5 s, or 3 s
+                #    once the title bar is known, as that catches the map straight away),
+                #  - and every map_screen_probe_s anyway until the title bar is known; every 5 s after
+                #    (in case the game's UI changed and the strip no longer matches).
+                if fix is not None and not reused:
+                    inlier_hist.append(fix.inliers)
+                weak = (fix is not None and len(inlier_hist) >= 10
+                        and fix.inliers < 0.5 * float(np.median(inlier_hist)))
+                since = now - last_probe
+                lost = (fix is None and now - last_ok >= cfg["map_screen_after_s"]
+                        and since >= (3.0 if probe.ready else 0.5))
+                due = since >= (max(5.0, float(cfg["map_screen_probe_s"])) if probe.ready
+                                else float(cfg["map_screen_probe_s"]))
+                if (cfg["map_screen_mode"] and (title_bar or lost or weak or due)
+                        and maps.locator(maps.active) is not None):
+                    last_probe = now
+                    view = detector.detect(maps.locator(maps.active), grab.grab())
+                    why = ("title bar" if title_bar else "weak minimap" if weak else "minimap lost" if lost
+                           else "regular check")
+                    self._mlog(f"map check ({why}, title bar " + ("not learned" if s is None else f"{s:.2f}")
+                               + "): " + ("FOUND, map markers on" if view is not None else "no map")
+                               + f", took {(time.perf_counter() - now) * 1000:.0f} ms")
+                    if view is not None:
+                        on_map_screen, view_misses, smooth = True, 0, None
+                        last_fix = last_view = None
+                        view_frames = 1
+                        # Found via the title bar: it's confirmed. Found another way: (re)learn it.
+                        probe_learned = title_bar
+                        self.state_ready.emit(OverlayState(False))  # hide the minimap overlay
+                        self.map_screen.emit(True)
+                        self._emit_view(view, maps.locator(maps.active), db, index, last_player, mon)
+                busy = time.perf_counter() - t0
+                # While lost (menus, loading screens), searching is costly: keep it to ~50% of one core.
+                _sleep_until(t0 + max(period, busy * 2 if fix is None else 0), lambda: self._stop)
+            except Exception:
+                # Never let one bad frame end tracking: a dead tracker leaves the last markers frozen
+                # on screen (and the toggles stop working) until the overlay is restarted.
+                errors += 1
+                if errors <= 3 or errors % 100 == 0:
+                    log.exception("Tracking failed (%d time%s); carrying on", errors, "" if errors == 1 else "s")
                 self.state_ready.emit(OverlayState(False))
                 if on_map_screen:
                     on_map_screen = False
-                    self._leave_map_screen()
-                _sleep_until(t0 + 0.3, lambda: self._stop)
-                continue
-
-            # ---- In-game map screen open: follow its pan/zoom until it closes ----
-            if on_map_screen:
-                locator = maps.locator(maps.active)
-                view = None
-                # The map sitting still (not panned or zoomed): only look at the title bar (is it
-                # still open?) and a patch in the middle of the map (did it move?), in one small
-                # capture, ~30 times a second. Closing then hides the markers within a frame or two.
-                if probe_learned and last_view is not None and time.perf_counter() - last_view[1] < STILL_REUSE_S:
-                    strip_img, patch = grab.grab_many([probe.region, last_view[2]])
-                    s = probe.score_image(strip_img)
-                    if s is not None and s < probe.CLOSED:
-                        view_misses = 99  # the window's title bar is gone: closed
-                    elif map_still.same(patch):
-                        _sleep_until(t0 + MAP_STILL_PERIOD_S, lambda: self._stop)
-                        continue
-                if view_misses < 99:
-                    screen = grab.grab()  # one capture; the title-bar strip is cut from it
-                    t_cap = time.perf_counter()
-                    s = probe.score_image(probe.crop(screen)) if probe_learned else None
-                    if s is not None and s < probe.CLOSED:
-                        view_misses = 99  # the window's title bar is gone: closed, no need to wait
-                    else:
-                        view = detector.detect(locator, screen) if locator else None
-                    self._mlog(f"map open: capture {(t_cap - t0) * 1000:.0f} ms, title bar "
-                               + ("not learned" if s is None else f"{s:.2f}")
-                               + (", map found" if view is not None else ", map NOT found")
-                               + f", frame took {(time.perf_counter() - t0) * 1000:.0f} ms")
-                else:
-                    self._mlog(f"map still: title bar {s:.2f}, closed")
-                if view is not None:
-                    view_misses = 0
-                    view_frames += 1
-                    self._emit_view(view, locator, db, index, last_player, mon)
-                    patch_r = _center_patch(view.viewport, mon)
-                    map_still.remember(screen[patch_r["y"]:patch_r["y"] + patch_r["h"],
-                                              patch_r["x"]:patch_r["x"] + patch_r["w"]])
-                    last_view = (view, time.perf_counter(), patch_r)
-                    if not probe_learned and view_frames >= 3:  # viewport has settled by now
-                        probe_learned = probe.learn(screen, view.viewport)
-                else:
-                    last_view = None
-                    view_misses += 1
-                    # Hide straight away so stale markers never hang around; give the matcher one
-                    # more try before leaving map mode (a single frame can fail mid-zoom).
-                    self.view_ready.emit(OverlayState(False))
-                    self._mlog("markers hidden")
-                    if view_misses >= 2:  # map closed
-                        self._mlog("left map mode (" + ("title bar gone" if view_misses >= 99 else "no match twice")
-                                   + "), minimap markers back")
-                        on_map_screen = False
-                        detector.reset_viewport()
-                        inlier_hist.clear()
-                        last_probe = time.perf_counter()
-                        self._leave_map_screen()
-                        if locator:
-                            locator.reset()
-                busy = time.perf_counter() - t0
-                _sleep_until(t0 + max(1.0 / max(1.0, float(cfg["map_screen_fps"])), busy), lambda: self._stop)
-                continue
-            if maps.locator(maps.active) is None and not maps.auto:
-                err = maps.errors.get(maps.active, "no map selected")
-                self.state_ready.emit(OverlayState(True, False, [], err))
-                _sleep_until(t0 + 0.5, lambda: self._stop)
-                continue
-
-            # The minimap and the map window's title-bar strip in one capture (each capture waits
-            # for a screen refresh, so two would cost twice the time).
-            if cfg["map_screen_mode"] and probe.ready:
-                img, strip = grab.grab_many([mm, probe.region])
-            else:
-                img, strip = grab.grab(mm), None
-            now = time.perf_counter()
-            s = probe.score_image(strip) if cfg["map_screen_mode"] else None
-            title_bar = s is not None and s >= probe.OPEN and maps.locator(maps.active) is not None
-            reused = (not title_bar and last_fix is not None and last_fix[0] == maps.active
-                      and now - last_fix[2] < STILL_REUSE_S and still.same(img))
-            if title_bar:
-                # The map window is opening: take the minimap's markers off right away (finding the
-                # map in the window takes ~170 ms more) and don't match the minimap this frame.
-                self.state_ready.emit(OverlayState(False))
-                self._mlog(f"title bar seen ({s:.2f}): minimap markers off")
-                name, locator, fix, switched = maps.active, maps.locator(maps.active), None, False
-            elif reused:
-                name, locator, fix, switched = maps.active, maps.locator(maps.active), last_fix[1], False
-            else:
-                name, locator, fix, switched = maps.step(img, mask, mm_upscale, now)
-                if fix is not None:
-                    still.remember(img)
-                    last_fix = (name, fix, now)
-                else:
-                    last_fix = None
-            if switched:
-                db = load_db(name)
-                index, smooth = db.by_key(), None
-                self._load_layers(name)
-                with self._lock:
-                    self._map_name, self.db = name, db
-                self.map_detected.emit(name, db)
-            if fix is not None:
-                smooth = _blend(smooth, fix.M, float(cfg["smoothing"]), w, h)
-                last_ok = now
-                # Where the player is (minimap centre), unsmoothed.
-                self.position = {"map": name, "player": locator.work_to_full(fix.apply([[w / 2.0, h / 2.0]]))[0],
-                                 "time": time.monotonic(), "minimap": img,
-                                 "map_px_per_minimap_px": float(fix.scale) / locator.work_scale}
-            elif smooth is not None and now - last_ok > cfg["lost_after_s"]:
-                smooth = None
-                if locator:
-                    locator.reset()
-
-            if title_bar:
-                pass  # map window opening: the minimap markers stay off
-            elif smooth is not None:
-                f = Fix(smooth, 0, 0)
-                player = locator.work_to_full(f.apply([[w / 2.0, h / 2.0]]))[0]
-                last_player = player
-                # Map pixels from the minimap's centre to its corner: quest items that close are shown.
-                self._near_radius = 0.5 * math.hypot(w, h) * f.scale / locator.work_scale
-                if self.show_all:
-                    shown = [(q, q.name) for q in db.quests if q.points or q.targets]
-                else:
-                    shown = pick_labeled(self.active, index, player, self._near(player))
-                shown = self._dry(shown)
-                colors = {} if self.show_all else assign_colors([name for _, name in shown], item_colors(shown))
-                items = [
-                    (name, colors.get(name) or q.color or cfg["default_marker_color"],
-                     locator.full_to_minimap(f, q.points), locator.full_to_minimap(f, q.targets))
-                    for q, name in shown
-                ]
-                arrows = cfg["show_offscreen_arrows"] and not self.show_all
-                markers = layout_markers(items, w, h, shape, cfg["marker_radius"], arrows)
-                for layer in self._shown_layers():  # food, places, Hoard items
-                    k = layer.kind
-                    markers += layout_layer(locator.full_to_minimap(f, layer.points), w, h, shape,
-                                            cfg["marker_radius"] + 1, k.label, k.color, k.style, layer.names)
-                if self.show_all:
-                    status = "showing all quests"
-                else:
-                    n = len({it[1] for it in self.active if isinstance(it, tuple)} or {nm for _, nm in shown})
-                    status = f"{n} active quest" + ("" if n == 1 else "s")
-                zones = self._zones(lambda pts: locator.full_to_minimap(f, pts), 0, 0, w, h)
-                self.state_ready.emit(OverlayState(True, True, markers, status, self._legend(colors), zones=zones))
-            else:
-                if maps.searching:
-                    status = f"searching... (trying {maps.searching})"
-                elif maps.auto and maps.locked:
-                    key = cfg.get("refresh_hotkey") or "tray: Refresh"
-                    status = f"minimap not found ({key}: check other maps)"
-                else:
-                    status = "searching map..."
-                self.state_ready.emit(OverlayState(True, False, [], status))
-
-            # Has the in-game map been opened? It's a window, and half the minimap still shows beside
-            # it, so the minimap may keep matching (just with far fewer features). The full check
-            # (~70 ms) runs when:
-            #  - the remembered strip of the map window's title bar is on screen (instant, ~1 ms),
-            #  - its match suddenly got much weaker than usual,
-            #  - the minimap has been lost for a moment (menus, loading: at most every 0.5 s, or 3 s
-            #    once the title bar is known, as that catches the map straight away),
-            #  - and every map_screen_probe_s anyway until the title bar is known; every 5 s after
-            #    (in case the game's UI changed and the strip no longer matches).
-            if fix is not None and not reused:
-                inlier_hist.append(fix.inliers)
-            weak = (fix is not None and len(inlier_hist) >= 10
-                    and fix.inliers < 0.5 * float(np.median(inlier_hist)))
-            since = now - last_probe
-            lost = (fix is None and now - last_ok >= cfg["map_screen_after_s"]
-                    and since >= (3.0 if probe.ready else 0.5))
-            due = since >= (max(5.0, float(cfg["map_screen_probe_s"])) if probe.ready
-                            else float(cfg["map_screen_probe_s"]))
-            if (cfg["map_screen_mode"] and (title_bar or lost or weak or due)
-                    and maps.locator(maps.active) is not None):
-                last_probe = now
-                view = detector.detect(maps.locator(maps.active), grab.grab())
-                why = ("title bar" if title_bar else "weak minimap" if weak else "minimap lost" if lost
-                       else "regular check")
-                self._mlog(f"map check ({why}, title bar " + ("not learned" if s is None else f"{s:.2f}")
-                           + "): " + ("FOUND, map markers on" if view is not None else "no map")
-                           + f", took {(time.perf_counter() - now) * 1000:.0f} ms")
-                if view is not None:
-                    on_map_screen, view_misses, smooth = True, 0, None
-                    last_fix = last_view = None
-                    view_frames = 1
-                    # Found via the title bar: it's confirmed. Found another way: (re)learn it.
-                    probe_learned = title_bar
-                    self.state_ready.emit(OverlayState(False))  # hide the minimap overlay
-                    self.map_screen.emit(True)
-                    self._emit_view(view, maps.locator(maps.active), db, index, last_player, mon)
-            busy = time.perf_counter() - t0
-            # While lost (menus, loading screens), searching is costly: keep it to ~50% of one core.
-            _sleep_until(t0 + max(period, busy * 2 if fix is None else 0), lambda: self._stop)
+                    detector.reset_viewport()
+                    self.map_screen.emit(False)
+                self.view_ready.emit(OverlayState(False))
+                smooth = last_fix = last_view = None
+                _sleep_until(time.perf_counter() + 1.0, lambda: self._stop)
         grab.close()
 
 
@@ -884,6 +900,7 @@ class App:
         self.tracker.view_ready.connect(self.map_overlay.set_state)
         self.tracker.map_screen.connect(self.on_map_screen)
         self.tracker.map_detected.connect(self.on_map_detected)
+        self.tracker.finished.connect(lambda w=self.tracker: self._tracker_ended(w))
         self.tracker.start()
         if self.cfg["ocr_enabled"] and C.region_ok(self.cfg["quest_panel"]) and not self.cfg["show_all_quests"]:
             self.quests = QuestWorker(self.cfg, db)
@@ -894,6 +911,15 @@ class App:
         elif not self.cfg["show_all_quests"]:
             log.warning("Quest panel not calibrated; no quests will show until you calibrate it "
                         "or enable 'Show all quests'")
+
+    def _tracker_ended(self, wkr: "TrackerWorker") -> None:
+        """The tracker stopped without being asked to (an error while starting): take its last markers
+        off the screen rather than leave them frozen there."""
+        if wkr._stop:
+            return
+        log.error("Tracking stopped unexpectedly; restart the overlay (tray) to start it again")
+        self.overlay.set_state(OverlayState(False))
+        self.map_overlay.set_state(OverlayState(False))
 
     def stop_workers(self) -> None:
         for wkr in (self.tracker, self.quests):
