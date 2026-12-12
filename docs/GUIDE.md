@@ -126,6 +126,7 @@ All settings are listed with comments in [potoverlay/config.py](../potoverlay/co
 | `python -m tests.test_e2e` | Shows a fake minimap + quest list for a few seconds and runs the whole app against them |
 | `python -m tests.test_mapview` | In-game map detection on simulated map screens; gameplay screenshots must not trigger it |
 | `python -m tests.test_modes` | Minimap → map screen → minimap switching, with scripted frames |
+| `python -m tests.test_tracker_errors` | Tracking carries on after a frame fails: markers hidden meanwhile, then shown again, switches still work |
 | `python -m tests.test_speed_menu` | Control panel *Update speed* presets and custom values from config.json |
 | `python -m tests.test_exe_update` | The exe edition: what the release zips hold, finishing an update (your files and quests kept), exe-mode tools and shortcuts, local-only files kept out of the build, `appkit\` matching its repository |
 | `python -m tests.test_self_update` | The Python edition's updater against a fake release: your settings, maps and own quests kept |
