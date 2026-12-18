@@ -280,7 +280,7 @@ def map_thumb(name: str, size: int = 220) -> QPixmap | None:
     src = C.map_image_path(name)
     if src is None:
         return None
-    cache = C.CACHE_DIR / "map_thumbs" / f"{name}_{size}_{int(src.stat().st_mtime)}.png"
+    cache = C.CACHE_DIR / "map_thumbs" / f"{name}_{size}_{src.parent.name}_{int(src.stat().st_mtime)}.png"
     if not cache.exists():
         img = imread_any(src)
         if img is None:

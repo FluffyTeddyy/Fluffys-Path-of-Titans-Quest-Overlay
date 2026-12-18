@@ -220,7 +220,7 @@ def build(map_name: str) -> tuple[dict, dict]:
     with no water found near them)."""
     cfg, recs = parse((RAW / f"{map_name}.txt").read_text(encoding="utf-8"))
     s, T, err = fit(recs, map_name)
-    img = imread_any(C.map_image_path(map_name))
+    img = imread_any(C.map_image_path(map_name, game=False))  # water_score knows Potservers' colours
     size = img.shape[0]
 
     def to_px(xy):  # Vulnona -> Potservers grid (fitted on waystones) -> our map image

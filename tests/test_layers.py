@@ -17,6 +17,9 @@ import cv2  # noqa: E402
 import numpy as np  # noqa: E402
 
 from potoverlay import config as C  # noqa: E402
+
+# The water checks read Potservers' map colours (the game's own map is drawn differently).
+C.USE_GAME_MAPS = False
 from potoverlay.layers import available_kinds, load_layers  # noqa: E402
 from potoverlay.locator import imread_any  # noqa: E402
 from potoverlay.markers import layout_layer  # noqa: E402

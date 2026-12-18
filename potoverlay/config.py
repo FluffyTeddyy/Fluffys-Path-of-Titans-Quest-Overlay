@@ -300,12 +300,57 @@ def list_maps() -> list[str]:
     return sorted(p.stem for p in MAPS_DIR.iterdir() if p.suffix.lower() in MAP_EXTENSIONS)
 
 
-def map_image_path(name: str) -> Path | None:
+USE_GAME_MAPS = True  # tests with screenshots from before a patch set this to False
+
+
+def map_image_path(name: str, game: bool | None = None) -> Path | None:
+    """The map image to match the minimap against. Normally the one downloaded from Potservers
+    (data/maps); after a game patch redraws a map, the release ships the game's own picture of it
+    (data/game_maps, see game_map_path) until Potservers has the new one. `game=False`: always
+    Potservers' image (tools that read its colours); None: USE_GAME_MAPS."""
+    if game is None:
+        game = USE_GAME_MAPS
+    downloaded = None
     for ext in MAP_EXTENSIONS:
         for p in (MAPS_DIR / f"{name}{ext}", MAPS_DIR / f"{name}{ext.upper()}"):
             if p.exists():
-                return p
-    return None
+                downloaded = p
+                break
+        if downloaded:
+            break
+    return (game and game_map_path(name, downloaded)) or downloaded
+
+
+GAME_MAPS_DIR = DATA_DIR / "game_maps"
+_sha1_cache: dict[tuple, str] = {}
+
+
+def file_sha1(path: Path) -> str:
+    """SHA-1 of a file, remembered until the file changes."""
+    import hashlib
+
+    st = path.stat()
+    key = (str(path), st.st_size, st.st_mtime_ns)
+    if key not in _sha1_cache:
+        _sha1_cache[key] = hashlib.sha1(path.read_bytes()).hexdigest()
+    return _sha1_cache[key]
+
+
+def game_map_path(name: str, downloaded: Path | None) -> Path | None:
+    """data/game_maps/<name>.webp: the map as the game draws it now, in the same frame as
+    Potservers' image. Its <name>.json lists the SHA-1 of the
+    Potservers images it replaces ("replaces"): it's used while the downloaded image is one of
+    those (or missing) and retires by itself once Potservers has a newer picture."""
+    img, info = GAME_MAPS_DIR / f"{name}.webp", GAME_MAPS_DIR / f"{name}.json"
+    if not img.exists():
+        return None
+    if downloaded is None:
+        return img
+    try:
+        replaces = json.loads(info.read_text(encoding="utf-8")).get("replaces", [])
+        return img if file_sha1(downloaded) in replaces else None
+    except (OSError, ValueError, AttributeError):
+        return None
 
 
 def quest_file(map_name: str) -> Path:

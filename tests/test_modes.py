@@ -19,6 +19,9 @@ from PySide6.QtCore import QCoreApplication, QTimer  # noqa: E402
 
 import potoverlay.app as A  # noqa: E402
 from potoverlay import config as C  # noqa: E402
+
+# The screenshots in tests/fixtures are from before the game redrew Riparia: match Potservers' image.
+C.USE_GAME_MAPS = False
 from potoverlay.locator import imread_any  # noqa: E402
 from potoverlay.quests import ActiveQuestTracker, QuestDB  # noqa: E402
 from tests.test_mapview import fake_map_screen  # noqa: E402

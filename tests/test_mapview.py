@@ -12,6 +12,9 @@ import cv2
 import numpy as np
 
 from potoverlay import config as C
+
+# The screenshots in tests/fixtures are from before the game redrew Riparia: match Potservers' image.
+C.USE_GAME_MAPS = False
 from potoverlay.locator import MapLocator, imread_any
 from potoverlay.mapview import MapScreenDetector, layout_view_markers
 

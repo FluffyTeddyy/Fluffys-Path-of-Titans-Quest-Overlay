@@ -16,6 +16,10 @@ import numpy as np  # noqa: E402
 
 from potoverlay.markers import layout_markers  # noqa: E402
 from potoverlay.quests import ActiveQuestTracker, Quest, QuestDB, match_score, normalize  # noqa: E402
+from potoverlay import config as _config  # noqa: E402
+
+# The screenshots in tests/fixtures are from before the game redrew Riparia: match Potservers' image.
+_config.USE_GAME_MAPS = False
 
 failures = 0
 
@@ -344,6 +348,48 @@ def test_map_detection() -> None:
     check("F9 after a server change finds the new map", sw == ["riparia"], str(sw))
 
 
+def test_game_maps() -> None:
+    """The shipped game map (data/game_maps) stands in for the Potservers image it replaces only."""
+    import hashlib
+    import json
+    import tempfile
+    from pathlib import Path
+
+    from potoverlay import config as C
+
+    print("game's own map picture until Potservers has the new one")
+    saved = C.MAPS_DIR, C.GAME_MAPS_DIR, C.USE_GAME_MAPS
+    tmp = Path(tempfile.mkdtemp(prefix="potoverlay_gamemaps_"))
+    try:
+        C.MAPS_DIR, C.GAME_MAPS_DIR, C.USE_GAME_MAPS = tmp / "maps", tmp / "game_maps", True
+        C.MAPS_DIR.mkdir()
+        C.GAME_MAPS_DIR.mkdir()
+        old = C.MAPS_DIR / "riparia.webp"
+        old.write_bytes(b"old picture")
+        game = C.GAME_MAPS_DIR / "riparia.webp"
+        check("no game map: Potservers' image", C.map_image_path("riparia") == old)
+        game.write_bytes(b"game picture")
+        info = C.GAME_MAPS_DIR / "riparia.json"
+        info.write_text(json.dumps({"replaces": [hashlib.sha1(b"old picture").hexdigest()]}), encoding="utf-8")
+        check("old Potservers image: the game map", C.map_image_path("riparia") == game)
+        check("game=False: Potservers' image", C.map_image_path("riparia", game=False) == old)
+        check("other maps unaffected", C.map_image_path("gondwa") is None)
+        check("map list is still the downloaded maps", C.list_maps() == ["riparia"], str(C.list_maps()))
+        old.write_bytes(b"new picture from Potservers")
+        check("Potservers updated: its image again", C.map_image_path("riparia") == old)
+        info.write_text("not json", encoding="utf-8")
+        check("broken info file: Potservers' image", C.map_image_path("riparia") == old)
+        old.unlink()
+        check("nothing downloaded: the game map", C.map_image_path("riparia") == game)
+        C.USE_GAME_MAPS = False
+        check("USE_GAME_MAPS off: nothing", C.map_image_path("riparia") is None)
+    finally:
+        C.MAPS_DIR, C.GAME_MAPS_DIR, C.USE_GAME_MAPS = saved
+    shipped = C.GAME_MAPS_DIR / "riparia.json"
+    if shipped.exists() and C.map_image_path("riparia", game=False):
+        print(f"  (here: Riparia uses {C.map_image_path('riparia', game=True).relative_to(C.ROOT)})")
+
+
 def test_overlay_hidden_from_capture() -> None:
     print("overlay is invisible to screen capture")
     from PySide6.QtWidgets import QApplication
@@ -386,6 +432,7 @@ if __name__ == "__main__":
     test_hud_1080()
     test_hud_hires()
     test_map_detection()
+    test_game_maps()
     test_overlay_hidden_from_capture()
     print("\nALL PASSED" if failures == 0 else f"\n{failures} FAILED")
     sys.exit(1 if failures else 0)

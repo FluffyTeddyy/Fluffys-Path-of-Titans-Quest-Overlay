@@ -27,6 +27,8 @@ INCLUDE = (
     "data/removed_spawns.json",
     "data/underwater/*.json",
     "data/maps/PUT_MAPS_HERE.txt",
+    # A map the game redrew before Potservers has the new picture (see config.game_map_path).
+    "data/game_maps/*.webp", "data/game_maps/*.json",
 )
 
 RELEASE = ReleaseInfo(

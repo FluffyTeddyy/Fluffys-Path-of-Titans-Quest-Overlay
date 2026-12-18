@@ -157,6 +157,7 @@ Everything else (how it works, every setting, updating quest data, tools and tes
 ## Credits
 
 - **[Potservers](https://potservers.net)**: map images, spawn points and quest data (free API, used with credit).
+- Riparia's map picture is, for now, the game's own (Alderon Games): the December 2026 update redrew the map and Potservers doesn't have the new one yet.
 - **[VulnonaMAP](https://vulnona.com/game/map/)** by Coco.N: where the fresh water is.
 - Made by FluffyTeddyy, tested with friends.
 

@@ -48,7 +48,7 @@ def spawns(map_name: str, markers: list[dict]):
 def build(map_name: str) -> dict:
     markers = json.loads((C.DATA_DIR / "potservers" / f"map_{map_name}.json").read_text(encoding="utf-8"))
     markers = markers["data"].get("markers", [])
-    img = imread_any(C.map_image_path(map_name))
+    img = imread_any(C.map_image_path(map_name, game=False))  # water_score knows Potservers' colours
     size = img.shape[0]
     score, _ = F.water_score(img, markers, map_name)
     water = cv2.morphologyEx((score > 0).astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
