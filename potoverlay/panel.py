@@ -730,7 +730,10 @@ class ControlPanel(QWidget):
                                   "controller).", self.app.set_stay_when_game_visible)
         self.row_open_start = OptionRow("Open this panel when the overlay starts", "Off: it waits in the tray "
                                         "(bottom right) until you click its icon.", self.app.set_open_panel_at_start)
-        add_rows(cl, (self.row_map2, self.row_stay, self.row_open_start))
+        self.row_quit_tray = OptionRow("Quit to tray", "Closing this panel keeps the overlay running in the tray "
+                                       "(bottom right); right-click its icon and pick Quit to stop it. Off: "
+                                       "closing this panel quits the overlay.", self.app.set_quit_to_tray)
+        add_rows(cl, (self.row_map2, self.row_stay, self.row_open_start, self.row_quit_tray))
         lay.addWidget(c)
 
         s, sl = section("Update speed", "How often markers follow you. Faster is smoother and uses more CPU.")
@@ -873,6 +876,7 @@ class ControlPanel(QWidget):
         self.row_all_spawns.set(cfg.get("map_all_item_spawns"))
         self.row_stay.set(cfg.get("stay_when_game_visible", True))
         self.row_open_start.set(cfg.get("open_panel_at_start", True))
+        self.row_quit_tray.set(cfg.get("quit_to_tray", False))
         self.row_auto.set(cfg.get("auto_detect_map"))
 
         here = available_kinds(cfg.get("active_map", ""))
@@ -1013,12 +1017,19 @@ class ControlPanel(QWidget):
         super().hideEvent(e)
 
     def closeEvent(self, e):
-        if e.spontaneous():  # you clicked the window's X: just hide it, the overlay keeps running
+        if e.spontaneous():  # you clicked the window's X
             e.ignore()
-            self.hide()
+            self.closed_by_user()
         else:  # the app is quitting (Qt closes every window first; refusing would cancel the quit)
             self.timer.stop()
             e.accept()
+
+    def closed_by_user(self) -> None:
+        """The window's X: hide the panel, and quit the overlay unless "Quit to tray" is on."""
+        self.hide()
+        if not self.app.cfg.get("quit_to_tray", False):
+            # Queued, not from inside closeEvent: the quit closes every window again (not spontaneous).
+            QTimer.singleShot(0, self.app.quit)
 
     def bring_up(self, page_name: str | None = None) -> None:
         if page_name:

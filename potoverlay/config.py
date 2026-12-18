@@ -144,6 +144,9 @@ DEFAULTS: dict = {
     "stay_when_game_visible": True,
     # Show the control panel each time the overlay starts (it lives in the tray: click its icon).
     "open_panel_at_start": True,
+    # Closing the control panel with its X: False quits the overlay, True only hides the panel and
+    # keeps the overlay running in the tray (Quit from the tray icon's menu then stops it).
+    "quit_to_tray": False,
     "game_window_titles": ["path of titans", "pathoftitans"],
     # Global hotkey that shows/hides the overlay. Examples: "F8", "ctrl+shift+o".
     "toggle_hotkey": "F8",

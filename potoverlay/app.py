@@ -1158,6 +1158,9 @@ class App:
             self.panel = ControlPanel(self)
         self.panel.bring_up(page)
 
+    def quit(self) -> None:
+        self.qapp.quit()  # aboutToQuit runs shutdown()
+
     def _sync_panel(self) -> None:
         if self.panel is not None:
             self.panel.sync()
@@ -1190,6 +1193,11 @@ class App:
     def set_open_panel_at_start(self, on: bool) -> None:
         self.cfg["open_panel_at_start"] = bool(on)
         self._save_cfg_key("open_panel_at_start", bool(on))
+
+    def set_quit_to_tray(self, on: bool) -> None:
+        """Settings: the control panel's X only hides it (on) or quits the overlay (off)."""
+        self.cfg["quit_to_tray"] = bool(on)  # the panel reads this when you close it
+        self._save_cfg_key("quit_to_tray", bool(on))
 
     def set_hide_underwater(self, on: bool) -> None:
         """Tray: hide quest and Hoard items too deep to reach without diving."""

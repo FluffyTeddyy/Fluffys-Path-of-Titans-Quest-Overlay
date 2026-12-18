@@ -50,7 +50,7 @@ The overlay's messages (updates, map found, quests read, problems) are on the co
 
 ## Control panel
 
-Click the overlay's icon in the system tray (bottom right) to open it; it opens by itself the first time. Closing it keeps the overlay running. Right-clicking the icon gives a short menu: *Open control panel*, *Show markers* (F8), *Refresh quests and map now* (F9) and *Quit*.
+Click the overlay's icon in the system tray (bottom right) to open it; it opens by itself the first time. Closing it quits the overlay, unless *Quit to tray* is on (Settings): then closing it only hides it and the overlay keeps running in the tray. Right-clicking the icon gives a short menu: *Open control panel*, *Show markers* (F8), *Refresh quests and map now* (F9) and *Quit*.
 
 The **Home** page shows what the overlay is doing right now (tracking you, looking for the minimap, waiting for the game...), your active quests with their marker colours, a few quick switches and the quest data's date.
 
@@ -76,6 +76,7 @@ The **Home** page shows what the overlay is doing right now (tracking you, looki
 | Calibrate | Settings | Re-mark minimap and quest list positions |
 | Start menu shortcut | Settings | Adds *PoT Quest Overlay* to the Start menu, with the overlay's icon: starts it on its own, without a console window (right-click it there to pin it to Start or the taskbar) |
 | Open this panel when the overlay starts | Settings | On by default. Started with the desktop shortcut, the panel shows "Waiting for Path of Titans" and minimises itself when the game starts |
+| Quit to tray | Settings | Off by default: closing the control panel quits the overlay. On: closing it only hides it, the overlay keeps running in the tray, and *Quit* in the tray icon's menu stops it (`quit_to_tray` in config.json) |
 | Log | Log | What the overlay is doing, live (see [Log](#log)) |
 
 ## Updating the data (after a game patch)
@@ -132,6 +133,7 @@ All settings are listed with comments in [potoverlay/config.py](../potoverlay/co
 | `python -m tests.test_modes` | Minimap → map screen → minimap switching, with scripted frames |
 | `python -m tests.test_tracker_errors` | Tracking carries on after a frame fails: markers hidden meanwhile, then shown again, switches still work |
 | `python -m tests.test_speed_menu` | Control panel *Update speed* presets and custom values from config.json |
+| `python -m tests.test_quit_to_tray` | Closing the control panel quits the overlay, or only hides it with *Quit to tray* on |
 | `python -m tests.test_exe_update` | The exe edition: what the release zips hold, finishing an update (your files and quests kept), exe-mode tools and shortcuts, local-only files kept out of the build, `appkit\` matching its repository |
 | `python -m tests.test_self_update` | The Python edition's updater against a fake release: your settings, maps and own quests kept |
 | `python -m tests.test_launch` | Starting without a console: the launcher, its log and error message, the desktop shortcut, run.bat |
