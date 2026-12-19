@@ -299,8 +299,9 @@ def build(map_name: str) -> tuple[dict, dict]:
         k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * GROUP_GAP + 1,) * 2)
         while True:
             near = np.bincount(lab.ravel(), cv2.dilate(keep[lab].astype(np.uint8), k).ravel(), n) > 0
-            new = [i for i in np.flatnonzero(near & free) if not _all_sea(lab, st, i, reach)]
-            free[np.flatnonzero(near & free)] = False
+            reached = np.flatnonzero(near & free)
+            free[reached] = False
+            new = [i for i in reached if not _all_sea(lab, st, i, reach)]
             if not new:
                 break
             keep[new] = True
