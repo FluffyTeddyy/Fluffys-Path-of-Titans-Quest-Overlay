@@ -80,12 +80,14 @@ def spawn_points(markers: list[dict], kinds: set, map_name: str, size: int) -> n
     return np.clip((np.vstack(pts) * (size / 4096)).astype(int), 0, size - 1)
 
 
-def water_score(img_bgr: np.ndarray, markers: list[dict], map_name: str) -> tuple[np.ndarray, float]:
+def water_score(img_bgr: np.ndarray, markers: list[dict], map_name: str,
+                blue_only: bool = True) -> tuple[np.ndarray, float]:
     """How much each pixel of the map image looks like water: > 0 water, < 0 land. Learned per
     map from its colours at water spawns (lake weed, fish...) against land spawns (roots, rocks...),
-    since water is navy on Riparia, teal on Gondwa and turquoise on Panjura.
+    since water is dark teal on Riparia, teal on Gondwa and turquoise on Panjura.
     Returns (score, loose): pixels above `loose` are water-ish (used to follow a lake's edge or a
-    thin stream out from clearly watery pixels)."""
+    thin stream out from clearly watery pixels). `blue_only=False` skips the "clearly blue" check,
+    which deep sea in shade (dark teal, barely blue) fails: for finding the sea, not ponds."""
     size = img_bgr.shape[0]
     sm = cv2.medianBlur(img_bgr, 3)
     b = sm.astype(np.float32)
@@ -100,8 +102,9 @@ def water_score(img_bgr: np.ndarray, markers: list[dict], map_name: str) -> tupl
     cut = cuts[int(np.argmin(err))]
     score = (feat.reshape(-1, 5) @ w - cut).reshape(size, size).astype(np.float32)
     # Water is clearly blue on every map; snow, salt and grey rock can pass the colour test above.
-    blue = b[..., 0] - b[..., 2]
-    score[(blue < 8) | (blue < 0.12 * (b[..., 0] + 1))] = -1e3
+    if blue_only:
+        blue = b[..., 0] - b[..., 2]
+        score[(blue < 8) | (blue < 0.12 * (b[..., 0] + 1))] = -1e3
     loose = float(np.percentile(s0 - cut, 88))  # ~1 in 8 land spots pass: only used next to water
     return score, min(loose, 0.0)
 

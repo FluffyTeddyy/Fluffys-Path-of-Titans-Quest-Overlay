@@ -114,18 +114,27 @@ SUPPORT = 24        # px: inland water this close to a VulnonaMAP lake, pond or 
 NAME_REACH = 98     # px (12 grid units): or this close to a water name (labels sit beside the water)
 BIG = 1600          # px area (~50 m across): on maps where VulnonaMAP has only names, water this
                     # big counts without a name next to it
+GROUP_GAP = 48      # px: on those maps, water this close to water kept counts too (a group of
+GROUP_MIN = 100     # px area: ponds, a chain of small lakes) if at least this big
 RIVER_GAP = 15      # px: gaps along a VulnonaMAP river (a bridge, trees) are closed up to this
 POND_R = 7          # px (~9 m): a pond too small or shaded to see on the map image is drawn this big
 SEA_CLEAR = 25      # px: a pond VulnonaMAP marks this close to the sea is left out (it may be the sea)
+# Maps whose sea is partly too dark to look clearly blue (Riparia's inner sea since the December
+# 2026 redraw): there the sea is also found by colour alone, so its brighter patches don't count
+# as ponds. The number (px) is the narrowest stretch of that sea: narrower arms are left out, so a
+# lake that a river joins to the sea isn't taken for the sea. (On Gondwa this swallowed big lakes.)
+DEEP_SEA = {"riparia": 15}
+SEA_RING = 8        # px: (DEEP_SEA maps) water whose surroundings this far out are
+SEA_ROUND = 0.6     # mostly (this share) that sea is sea too
 POND_WORDS = re.compile(r"\b(pond|ponds|puddle|pool|spring|springs)\b", re.I)
 
 # Water checked in game (map image pixels: where the player stood drinking, found from the
 # minimap of a screenshot). Kept even where the map image shows no water.
 CONFIRMED = {
     "riparia": [
-        (2476, 1120, "Volcano south puddle"),   # pond in a clearing on Volcano Islands
-        (1978, 3560, "Hollow Hills Pond 3"),    # puddle in a crater
-        (2050, 3438, "Hollow Hills Pond 2"),    # puddle in a crater
+        (2480, 1112, "Volcano south puddle"),   # pond in a clearing on Volcano Islands
+        (1977, 3575, "Hollow Hills Pond 3"),    # puddle in a crater
+        (2050, 3452, "Hollow Hills Pond 2"),    # puddle in a crater
     ],
 }
 
@@ -228,7 +237,7 @@ def build(map_name: str) -> tuple[dict, dict]:
         return spawnfix.correct(map_name, g * (spawnfix.IMAGE_SIZE / spawnfix.GRID)) * (size / spawnfix.IMAGE_SIZE)
 
     shapes, rivers, names = guides(recs, to_px, size)
-    names_only = not shapes.any() and not rivers.any()
+    names_only = not rivers.any() and shapes.sum() < BIG  # no lakes or rivers drawn (a small pond at most)
 
     markers = json.loads((C.DATA_DIR / "potservers" / f"map_{map_name}.json").read_text(encoding="utf-8"))
     score, loose = F.water_score(img, markers["data"].get("markers", []), map_name)
@@ -241,8 +250,16 @@ def build(map_name: str) -> tuple[dict, dict]:
     keep[0] = False
     water = keep[lab].astype(np.uint8)
     del lab, wet, score
-
-    sea = cv2.dilate(F.ocean(water, rivers), np.ones((5, 5), np.uint8))
+    sea = F.ocean(water, rivers)
+    reach = None  # (DEEP_SEA maps) the sea by colour with its narrow arms, and whatever they join
+    if map_name in DEEP_SEA:  # the sea also by colour alone, without its narrow arms (rivers, creeks)
+        deep, _ = F.water_score(img, markers["data"].get("markers", []), map_name, blue_only=False)
+        deep = cv2.morphologyEx((deep > 0).astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+        reach = F.ocean(deep, bridge=3)
+        k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (DEEP_SEA[map_name],) * 2)
+        sea |= F.ocean(cv2.morphologyEx(deep, cv2.MORPH_OPEN, k), bridge=3)
+        del deep
+    sea = cv2.dilate(sea, np.ones((5, 5), np.uint8))
     inland = water & (1 - sea)
     if rivers.any():  # close small gaps along rivers (bridges, trees), never into the sea
         near_river = cv2.dilate(rivers, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)))
@@ -258,8 +275,36 @@ def build(map_name: str) -> tuple[dict, dict]:
     area = st[:, cv2.CC_STAT_AREA]
     keep = (area >= 24) & (supported | (names_only & (area >= BIG)))
     keep[0] = False
+    ring = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * SEA_RING + 1,) * 2)
+
+    def all_sea(i: int) -> bool:  # water with the sea nearly all round it (shallows between rocks,
+        if reach is None:         # where channels meet) is sea
+            return False
+        x, y, w, h = st[i, :4]
+        x0, y0, x1, y1 = max(0, x - SEA_RING), max(0, y - SEA_RING), x + w + SEA_RING, y + h + SEA_RING
+        one = (lab[y0:y1, x0:x1] == i).astype(np.uint8)
+        around = (cv2.dilate(one, ring) - one).astype(bool)
+        return bool(reach[y0:y1, x0:x1][around].mean() > SEA_ROUND)
+
+    in_sea = [i for i in np.flatnonzero(keep) if all_sea(i)]
+    keep[in_sea] = False
+    grouped = []
+    if names_only:  # ponds in a group with one kept above (hot springs, a chain of small lakes)
+        free = (area >= GROUP_MIN) & ~keep
+        free[in_sea] = False
+        free[0] = False
+        k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * GROUP_GAP + 1,) * 2)
+        while True:
+            near = np.bincount(lab.ravel(), cv2.dilate(keep[lab].astype(np.uint8), k).ravel(), n) > 0
+            new = [i for i in np.flatnonzero(near & free) if not all_sea(i)]
+            free[np.flatnonzero(near & free)] = False
+            if not new:
+                break
+            keep[new] = True
+            grouped += new
     fresh = keep[lab].astype(np.uint8)
-    del lab
+    del lab, reach
+    in_sea = [(cen[i].round().tolist(), int(area[i])) for i in in_sea]
 
     # Ponds VulnonaMAP knows that don't show on the map image (too small, or shaded): every one
     # checked in game was real. Its pond shapes, then pond names with no water around them; never
@@ -267,12 +312,12 @@ def build(map_name: str) -> tuple[dict, dict]:
     near_sea = cv2.dilate(sea, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * SEA_CLEAR + 1,) * 2))
     seen = cv2.dilate(fresh, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * SUPPORT + 1,) * 2))
     added = []
-    n, lab, st, cen = cv2.connectedComponentsWithStats(shapes, connectivity=8)
-    for i in range(1, n):
+    ns, lab, _, cs = cv2.connectedComponentsWithStats(shapes, connectivity=8)
+    for i in range(1, ns):
         one = lab == i
         if not seen[one].any() and not near_sea[one].any():
             fresh[one] = 1
-            added.append(("shape", cen[i].round().tolist()))
+            added.append(("shape", cs[i].round().tolist()))
     del lab
     confirmed = CONFIRMED.get(map_name, [])
     for nm, (x, y) in names.items():
@@ -291,7 +336,9 @@ def build(map_name: str) -> tuple[dict, dict]:
     notes = {
         "ponds_added": added,
         "kept_on_size_only": [(cen[i].round().tolist(), int(area[i])) for i in range(1, n)
-                              if keep[i] and not supported[i]],
+                              if keep[i] and not supported[i] and i not in grouped],
+        "sea_all_round": in_sea,
+        "kept_in_a_group": [(cen[i].round().tolist(), int(area[i])) for i in grouped],
         "dropped_big": [(cen[i].round().tolist(), int(area[i])) for i in range(1, n)
                         if not keep[i] and area[i] >= 400],
         "names_without_water": [nm for nm, (x, y) in names.items()
