@@ -102,7 +102,7 @@ The same from a terminal:
 
 ### When a patch redraws a map
 
-The overlay finds you by matching the minimap against a picture of the whole map. When a game update redraws a map (new lakes, new colours) and Potservers still has the old picture, the minimap no longer matches it and tracking stops or comes and goes. Until Potservers catches up, the release then ships the game's own picture of that map in `data\game_maps\` (right now: Riparia, redrawn in the update of 18 December 2026). It's lined up with Potservers' picture, so quests and spawns stay in the same places. The overlay uses it only while your downloaded picture in `data\maps\` is the old one; once the data update downloads Potservers' new picture, that is used again by itself.
+The overlay finds you by matching the minimap against a picture of the whole map. When a game update redraws a map (new lakes, new colours) and Potservers still has the old picture, the minimap no longer matches it and tracking stops or comes and goes. Until Potservers catches up, the release then ships the game's own picture of that map in `data\game_maps\` (last time: Riparia, redrawn in the update of 18 December 2026, until Potservers had the new picture a day later; none is shipped right now). It's lined up with Potservers' picture, so quests and spawns stay in the same places. The overlay uses it only while your downloaded picture in `data\maps\` is the old one; once the data update downloads Potservers' new picture, that is used again by itself.
 
 ## Tuning (`config.json`)
 
@@ -169,7 +169,7 @@ tools/               fetch_potservers, build_quests, calibrate, quest_editor, te
 packaging/           exe_entry.py: what PoTQuestOverlay.exe runs (the overlay, --run <tool>, --selftest)
 tests/               checks that run without the game
 data/maps/           full map images (4096 px), downloaded from Potservers
-data/game_maps/      the game's own picture of a map Potservers hasn't updated yet (shipped)
+data/game_maps/      the game's own picture of a map Potservers hasn't updated yet (shipped only then)
 data/quests/         quest catalogs per map (full-map pixel coordinates)
 data/potservers/     raw downloaded data
 ```
