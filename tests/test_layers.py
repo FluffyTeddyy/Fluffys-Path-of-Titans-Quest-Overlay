@@ -418,12 +418,12 @@ def test_removed_spawns() -> None:
 def test_spawn_fix() -> None:
     print("spawn positions corrected per map (F10 reports)")
     from potoverlay.spawnfix import to_image
-    corner = to_image("riparia", [[10, 490]])[0]  # SW corner: pulled in towards the middle
     plain = np.array([10, 490]) * 4096 / 500
-    check("Riparia's corner spawns move inwards ~20-35 m", corner[0] > plain[0] + 15 and corner[1] < plain[1] - 15,
-          f"{plain} -> {corner.round(1)}")
-    mid = to_image("riparia", [[2185 * 500 / 4096, 1782 * 500 / 4096]])[0]
-    check("no change at the correction's centre", np.allclose(mid, [2185, 1782]), str(mid))
+    # Riparia (Potservers' picture of the redrawn map): the same small shift everywhere, east and north
+    corner, mid = to_image("riparia", [[10, 490], [250, 250]])
+    check("Riparia's spawns shift ~1.3 px east, ~2 px north, corner and middle alike",
+          np.allclose(corner - plain, [1.3, -2.0]) and np.allclose(mid - 2048, [1.3, -2.0]),
+          f"{plain} -> {corner.round(1)}, middle -> {mid.round(1)}")
     other = to_image("gondwa", [[10, 490]])[0]
     check("maps without a measured correction keep the plain conversion", np.allclose(other, plain), str(other))
     berry = next(m for m in json.loads((C.DATA_DIR / "potservers" / "map_riparia.json").read_text(encoding="utf-8"))
