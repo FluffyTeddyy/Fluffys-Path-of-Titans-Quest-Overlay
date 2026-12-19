@@ -1390,14 +1390,21 @@ class App:
             self.panel = None
 
 
-def download_maps() -> bool:
-    """First start (the exe edition has no setup.bat): the map images from Potservers, ~21 MB."""
+def download_maps(outdated: list[str] | None = None) -> bool:
+    """First start (the exe edition has no setup.bat): the map images from Potservers, ~21 MB.
+    `outdated`: only these maps, whose picture is from before a game patch redrew them
+    (C.outdated_maps). If that fails the overlay still starts, with the old picture."""
     from PySide6.QtWidgets import QProgressDialog
 
     from tools import fetch_potservers
-    log.info("No map images yet: downloading them from Potservers")
-    dlg = QProgressDialog("Downloading the map images from Potservers (about 21 MB, only this once)…",
-                          "", 0, 0)
+    if outdated:
+        log.info("Map picture from before the map was redrawn: downloading the new one for %s",
+                 ", ".join(outdated))
+        text = f"Downloading the new map picture of {', '.join(n.title() for n in outdated)} from Potservers…"
+    else:
+        log.info("No map images yet: downloading them from Potservers")
+        text = "Downloading the map images from Potservers (about 21 MB, only this once)…"
+    dlg = QProgressDialog(text, "", 0, 0)
     dlg.setWindowTitle("PoT Quest Overlay")
     dlg.setCancelButton(None)
     dlg.setMinimumWidth(420)
@@ -1407,8 +1414,8 @@ def download_maps() -> bool:
 
     def run():
         try:
-            for name in fetch_potservers.MAPS:
-                fetch_potservers.fetch_map(name, False)
+            for name in outdated or fetch_potservers.MAPS:
+                fetch_potservers.fetch_map(name, False, image=bool(outdated))
         except Exception as e:
             problem.append(str(e))
             log.exception("Couldn't download the map images")
@@ -1418,6 +1425,8 @@ def download_maps() -> bool:
         QApplication.processEvents()
         t.join(0.05)
     dlg.close()
+    if outdated:
+        return True  # logged already; tried again at the next start
     if problem or not C.list_maps():
         QMessageBox.warning(
             None, "PoT Quest Overlay",
@@ -1467,6 +1476,9 @@ def main() -> int:
     cv2.setNumThreads(int(cfg["cpu_threads"]))
     if not C.list_maps() and not download_maps():
         return 2  # explained already: the launcher shows nothing more
+    outdated = C.outdated_maps()
+    if outdated:
+        download_maps(outdated)
     # Screen positions are worked out for any resolution (C.apply_layout, in App).
     # --with-game (the "Path of Titans + Overlay" desktop shortcut): open the Alderon launcher,
     # wait for the game without capturing the screen, and quit when the game closes.

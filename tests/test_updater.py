@@ -3,7 +3,8 @@
     python -m tests.test_updater
 
 Checks that a patch's removed quests disappear, new ones appear, unchanged map images aren't
-downloaded again, and an interrupted update continues instead of starting over.
+downloaded again (but a picture from before the map was redrawn is), and an interrupted update
+continues instead of starting over.
 """
 from __future__ import annotations
 
@@ -70,6 +71,22 @@ def main() -> int:
     F.fetch_map("riparia", refresh=True)
     check("unchanged map image not downloaded again", not any("/image" in u for u in calls)
           and (tmp / "maps" / "riparia.webp").read_bytes() == b"old image")
+
+    # A picture from before the map was redrawn is downloaded again at start (app.main).
+    import hashlib
+    real_outdated = C.OUTDATED_MAPS
+    C.OUTDATED_MAPS = {"riparia": {hashlib.sha1(b"old image").hexdigest()}, "gondwa": {"0" * 40}}
+    try:
+        check("picture from before the map was redrawn noticed", C.outdated_maps() == ["riparia"],
+              str(C.outdated_maps()))
+        calls.clear()
+        F.fetch_map("riparia", refresh=False, image=True)
+        C._sha1_cache.clear()
+        check("outdated picture downloaded again", (tmp / "maps" / "riparia.webp").read_bytes() == b"new image"
+              and C.outdated_maps() == [], str(calls))
+    finally:
+        C.OUTDATED_MAPS = real_outdated
+    (tmp / "maps" / "riparia.webp").write_bytes(b"old image")
 
     # Interrupt the quest download half way, then run again.
     real_save, n = F.save, {"saved": 0}

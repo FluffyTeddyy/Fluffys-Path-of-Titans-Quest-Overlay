@@ -356,5 +356,26 @@ def game_map_path(name: str, downloaded: Path | None) -> Path | None:
         return None
 
 
+# SHA-1 of Potservers' pictures from before a game patch redrew the map. The quest data shipped
+# since then is placed on the new picture, so a start that finds one of these downloads the new one
+# (the data update would too, but it only runs when Potservers has newer quests than the release).
+OUTDATED_MAPS = {
+    "riparia": {"72aad0cff86ed612544b46c2b4d9fab2e325ffdd"},  # before the 18 December 2026 update
+}
+
+
+def outdated_maps() -> list[str]:
+    """Maps whose downloaded picture is one of OUTDATED_MAPS."""
+    out = []
+    for name, old in OUTDATED_MAPS.items():
+        path = map_image_path(name, game=False)
+        try:
+            if path is not None and file_sha1(path) in old:
+                out.append(name)
+        except OSError:
+            pass
+    return out
+
+
 def quest_file(map_name: str) -> Path:
     return QUESTS_DIR / f"{map_name}.json"

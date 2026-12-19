@@ -64,16 +64,17 @@ def _image_url(map_json: Path) -> str | None:
         return None
 
 
-def fetch_map(name: str, refresh: bool) -> None:
+def fetch_map(name: str, refresh: bool, image: bool = False) -> None:
+    """`image`: download the picture again even if its URL looks unchanged (it's outdated)."""
     path = RAW / f"map_{name}.json"
     old_url = _image_url(path)
-    if refresh or not path.exists():
+    if refresh or image or not path.exists():
         print(f"[{name}] map data...", flush=True)
         save(path, fetch(f"{BASE}/maps/{name}"))
     url = _image_url(path)
     out = C.MAPS_DIR / f"{name}.webp"
     # The image URL carries a version (?v=...): only download when it changed (or is missing).
-    if not out.exists() or (refresh and url != old_url):
+    if image or not out.exists() or (refresh and url != old_url):
         print(f"[{name}] map image 4096px...", flush=True)
         save(out, fetch(url))
         print(f"[{name}] saved {out.name} ({out.stat().st_size / 1e6:.1f} MB)", flush=True)
