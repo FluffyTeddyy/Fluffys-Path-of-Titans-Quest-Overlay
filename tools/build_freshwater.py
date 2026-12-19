@@ -224,6 +224,20 @@ def pond_at(img: np.ndarray, x: float, y: float, search: int = 14) -> np.ndarray
     return out
 
 
+_RING = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * SEA_RING + 1,) * 2)
+
+
+def _all_sea(lab: np.ndarray, st: np.ndarray, i: int, reach: np.ndarray | None) -> bool:
+    """Water piece i has the sea (reach) nearly all round it: shallows between rocks, where channels meet."""
+    if reach is None:
+        return False
+    x, y, w, h = st[i, :4]
+    x0, y0, x1, y1 = max(0, x - SEA_RING), max(0, y - SEA_RING), x + w + SEA_RING, y + h + SEA_RING
+    one = (lab[y0:y1, x0:x1] == i).astype(np.uint8)
+    around = (cv2.dilate(one, _RING) - one).astype(bool)
+    return bool(reach[y0:y1, x0:x1][around].mean() > SEA_ROUND)
+
+
 def build(map_name: str) -> tuple[dict, dict]:
     """(the baked data, notes for checking: water kept on size alone, big water dropped, names
     with no water found near them)."""
@@ -275,18 +289,7 @@ def build(map_name: str) -> tuple[dict, dict]:
     area = st[:, cv2.CC_STAT_AREA]
     keep = (area >= 24) & (supported | (names_only & (area >= BIG)))
     keep[0] = False
-    ring = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * SEA_RING + 1,) * 2)
-
-    def all_sea(i: int) -> bool:  # water with the sea nearly all round it (shallows between rocks,
-        if reach is None:         # where channels meet) is sea
-            return False
-        x, y, w, h = st[i, :4]
-        x0, y0, x1, y1 = max(0, x - SEA_RING), max(0, y - SEA_RING), x + w + SEA_RING, y + h + SEA_RING
-        one = (lab[y0:y1, x0:x1] == i).astype(np.uint8)
-        around = (cv2.dilate(one, ring) - one).astype(bool)
-        return bool(reach[y0:y1, x0:x1][around].mean() > SEA_ROUND)
-
-    in_sea = [i for i in np.flatnonzero(keep) if all_sea(i)]
+    in_sea = [i for i in np.flatnonzero(keep) if _all_sea(lab, st, i, reach)]
     keep[in_sea] = False
     grouped = []
     if names_only:  # ponds in a group with one kept above (hot springs, a chain of small lakes)
@@ -296,7 +299,7 @@ def build(map_name: str) -> tuple[dict, dict]:
         k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * GROUP_GAP + 1,) * 2)
         while True:
             near = np.bincount(lab.ravel(), cv2.dilate(keep[lab].astype(np.uint8), k).ravel(), n) > 0
-            new = [i for i in np.flatnonzero(near & free) if not all_sea(i)]
+            new = [i for i in np.flatnonzero(near & free) if not _all_sea(lab, st, i, reach)]
             free[np.flatnonzero(near & free)] = False
             if not new:
                 break
