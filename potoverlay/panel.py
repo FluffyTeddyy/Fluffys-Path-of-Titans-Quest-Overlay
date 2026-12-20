@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (QAbstractButton, QApplication, QButtonGroup, QFra
 
 from . import applog
 from . import config as C
-from . import fishbuffs
+from . import fishbuffs, updates
 from .layers import FOOD_GROUPS, LOOKOUT_KIND, POI_KIND, available_kinds, place_counts
 from .locator import imread_any
 from .markers import Marker, item_color
@@ -27,6 +27,20 @@ from .updates import local_data_date
 log = logging.getLogger(__name__)
 
 PROJECT_URL = "https://github.com/FluffyTeddyy/Fluffys-Path-of-Titans-Quest-Overlay"
+# About page: what "Check for updates" found (updates.app_version_state).
+VERSION_TEXT = {
+    "start": "Restart the overlay to install a new version now instead of at the next start. "
+             "You can keep the game running; the markers are back in a few seconds.",
+    "checking": "Checking GitHub for a new version…",
+    "new": "Version {new} is out (you have {mine}). Click Restart and update to install it now. "
+           "You can keep the game running; the markers are back in a few seconds.",
+    "current": "You have the newest version ({mine}).",
+    "off": "Version {new} is out (you have {mine}), but updates are turned off "
+           "(\"check_for_app_updates\" in config.json), so a restart won't install it.",
+    "git": "Version {new} is out (you have {mine}). This copy is a git checkout: update it with git pull.",
+    "no_zip": "Version {new} is out (you have {mine}), but not for this edition yet. Try again later.",
+    "error": "Couldn't reach GitHub ({error}). Check your internet connection and try again.",
+}
 BG, SIDE, CARD, LINE = "#121418", "#0c0e11", "#1a1d23", "#2a2e36"
 TEXT, MUTED, ACCENT = "#ebe8e0", "#9aa0a9", "#d9b978"
 GOOD, WARN = "#6fcf7f", "#e8b04a"
@@ -845,12 +859,18 @@ class ControlPanel(QWidget):
             cl.addWidget(link_button(text, url), 0, Qt.AlignLeft)
         cl.addWidget(separator())
         r = QHBoxLayout()
-        r.addWidget(label("New version out? Restart the overlay to install it now. You can keep the game running; "
-                          "the markers are back in a few seconds.", "small", wrap=True), 1)
-        b = QPushButton("Restart")
-        b.clicked.connect(self.app.restart_app)
-        r.addWidget(b, 0, Qt.AlignVCenter)
+        self.version_status = label(VERSION_TEXT["start"], "small", wrap=True)
+        r.addWidget(self.version_status, 1)
+        self.check_button = QPushButton("Check for updates")
+        self.check_button.clicked.connect(self._check_version)
+        r.addWidget(self.check_button, 0, Qt.AlignVCenter)
+        self.restart_button = QPushButton("Restart")
+        self.restart_button.setToolTip("Close the overlay and start it again (a new version installs on the way)")
+        self.restart_button.clicked.connect(self.app.restart_app)
+        r.addWidget(self.restart_button, 0, Qt.AlignVCenter)
         cl.addLayout(r)
+        self._version_checker = updates.AppVersionChecker(self)
+        self._version_checker.done.connect(self._version_checked)
         lay.addWidget(c)
         d, dl = section("Data")
         for text, url in (("Map and quest data from Potservers (potservers.net)", "https://potservers.net"),
@@ -861,6 +881,17 @@ class ControlPanel(QWidget):
         lay.addWidget(d)
         lay.addStretch(1)
         return scroll
+
+    def _check_version(self) -> None:
+        self.check_button.setEnabled(False)
+        self.version_status.setText(VERSION_TEXT["checking"])
+        self._version_checker.check(self.app.cfg)
+
+    def _version_checked(self, state: str, newest: str, error: str) -> None:
+        self.check_button.setEnabled(True)
+        newest = newest.lstrip("v")
+        self.version_status.setText(VERSION_TEXT[state].format(new=newest, mine=C.app_version(), error=error))
+        self.restart_button.setText("Restart and update" if state == "new" else "Restart")
 
     # ----- state -----
     def sync(self) -> None:

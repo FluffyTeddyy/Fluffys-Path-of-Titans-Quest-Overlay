@@ -60,3 +60,47 @@ class UpdateChecker(QObject):
         log.info("Quest data: ours %s, Potservers %s", local or "?", remote or "?")
         if is_newer(remote, local):
             self.available.emit(remote, local)
+
+
+def app_version_state(cfg: dict, latest=None) -> tuple[str, str]:
+    """Is a newer version of the overlay out on GitHub? (state, newest version). States: "new"
+    (restarting installs it), "current", "off" (updates turned off in config.json), "git" (a git
+    checkout: git updates it, not a restart), "no_zip" (released without this edition's zip, so a
+    restart wouldn't install it). Raises when GitHub can't be reached. `latest` is for the tests."""
+    from appkit import fetch
+    from appkit.info import parse_version
+
+    from .appinfo import APP
+    rel = (latest or fetch.latest)(APP)
+    newest = (rel or {}).get("version", "")
+    if not rel or parse_version(newest) <= parse_version(C.app_version()):
+        return "current", newest
+    if cfg.get("check_for_app_updates", True) is False:
+        return "off", newest
+    if not C.FROZEN and (C.ROOT / ".git").exists():
+        return "git", newest
+    if not rel.get("exe_zip_url" if C.FROZEN else "zip_url"):
+        return "no_zip", newest
+    return "new", newest
+
+
+class AppVersionChecker(QObject):
+    """Asks GitHub in a background thread; emits `done(state, newest version, error)`: see
+    app_version_state for the states, plus "error" when GitHub couldn't be reached."""
+
+    done = Signal(str, str, str)
+
+    def check(self, cfg: dict) -> None:
+        threading.Thread(target=self._run, args=(dict(cfg),), name="version-check", daemon=True).start()
+
+    def _run(self, cfg: dict) -> None:
+        try:
+            state, newest, error = *app_version_state(cfg), ""
+            log.info("Version check: newest %s, this one %s (%s)", newest or "?", C.app_version(), state)
+        except Exception as e:  # offline, GitHub down, rate limited...
+            log.info("Couldn't check for a new version: %s", e)
+            state, newest, error = "error", "", str(getattr(e, "reason", e))
+        try:
+            self.done.emit(state, newest, error)
+        except RuntimeError:  # the control panel closed meanwhile (the app is quitting)
+            pass

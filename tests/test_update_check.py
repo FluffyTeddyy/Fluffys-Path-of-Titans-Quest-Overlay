@@ -68,6 +68,46 @@ def main() -> int:
     check("check doesn't hold up the app (runs in the background)", time.perf_counter() - t < 0.1,
           f"{1000 * (time.perf_counter() - t):.0f} ms")
 
+    print("check for a new version (About page)")
+    C.app_version = lambda root=None: "1.2.9"
+    C.ROOT, C.FROZEN = tmp, False
+
+    def release(version, zip_url="https://example/x-Python.zip", exe_zip_url=""):
+        return lambda app: {"version": version, "zip_url": zip_url, "exe_zip_url": exe_zip_url}
+    state = U.app_version_state
+    check("newer release -> new", state({}, release("v1.2.10")) == ("new", "v1.2.10"))
+    check("same version -> current", state({}, release("v1.2.9")) == ("current", "v1.2.9"))
+    check("older release -> current", state({}, release("v1.2.8"))[0] == "current")
+    check("no release at all -> current", state({}, lambda app: None) == ("current", ""))
+    check("updates turned off -> off", state({"check_for_app_updates": False}, release("v1.2.10"))[0] == "off")
+    C.FROZEN = True
+    check("exe edition without the exe zip -> no_zip", state({}, release("v1.2.10"))[0] == "no_zip")
+    check("exe edition with it -> new", state({}, release("v1.2.10", exe_zip_url="https://e/x.zip"))[0] == "new")
+    C.FROZEN = False
+    (tmp / ".git").mkdir()
+    check("git checkout -> git", state({}, release("v1.2.10"))[0] == "git")
+    (tmp / ".git").rmdir()
+
+    def run_checker(fake):
+        got = []
+        U.app_version_state = fake
+        checker = U.AppVersionChecker()
+        checker.done.connect(lambda *a: got.append(a))
+        checker.check({})
+        end = time.time() + 3
+        while time.time() < end and not got:
+            app.processEvents()
+            time.sleep(0.02)
+        U.app_version_state = state
+        return got
+    got = run_checker(lambda cfg: ("new", "v1.2.10"))
+    check("checker tells the panel what it found", got == [("new", "v1.2.10", "")], str(got))
+
+    def no_internet(cfg):
+        raise OSError("no internet")
+    got = run_checker(no_internet)
+    check("offline -> error with the reason", got == [("error", "", "no internet")], str(got))
+
     print("\nALL PASSED" if failures == 0 else f"\n{failures} FAILED")
     return 1 if failures else 0
 
