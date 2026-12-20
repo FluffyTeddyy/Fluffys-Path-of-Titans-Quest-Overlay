@@ -843,6 +843,14 @@ class ControlPanel(QWidget):
         for text, url in (("Project page, downloads and help", PROJECT_URL),
                           ("Report a problem", PROJECT_URL + "/issues")):
             cl.addWidget(link_button(text, url), 0, Qt.AlignLeft)
+        cl.addWidget(separator())
+        r = QHBoxLayout()
+        r.addWidget(label("New version out? Restart the overlay to install it now. You can keep the game running; "
+                          "the markers are back in a few seconds.", "small", wrap=True), 1)
+        b = QPushButton("Restart")
+        b.clicked.connect(self.app.restart_app)
+        r.addWidget(b, 0, Qt.AlignVCenter)
+        cl.addLayout(r)
         lay.addWidget(c)
         d, dl = section("Data")
         for text, url in (("Map and quest data from Potservers (potservers.net)", "https://potservers.net"),

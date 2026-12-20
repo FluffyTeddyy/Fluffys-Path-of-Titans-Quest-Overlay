@@ -94,6 +94,20 @@ def test_launcher() -> None:
     check("--updated (run.bat already checked): no second check", calls["update"] == 1)
     check("--with-game passed on, --updated not", calls["cmd"][3:] == ["--with-game"], str(calls["cmd"]))
 
+    # The control panel's Restart: wait for the old overlay to quit before updating over it.
+    order = []
+    real_wait = launch.instance.wait_until_closed
+    launch.instance.wait_until_closed = lambda s: order.append(f"wait {s:.0f}") or True
+    self_update.main = lambda: order.append("update") or 0
+    try:
+        run([launch.instance.RESTART_FLAG, "--with-game"], FakeProc([None]))
+    finally:
+        launch.instance.wait_until_closed = real_wait
+        self_update.main = fake_update_main
+    check("--restarted: waits for the old overlay, then the update check", order == ["wait 30", "update"], str(order))
+    check("... and the overlay gets the flag (it waits too)",
+          calls["cmd"][3:] == [launch.instance.RESTART_FLAG, "--with-game"], str(calls["cmd"]))
+
     logging.getLogger("potoverlay").error("Traceback: something broke while starting")
     code = run(["--updated"], FakeProc([None, 1]))
     check("overlay stops with an error: a message says so", code == 1 and len(calls["boxes"]) == 1)

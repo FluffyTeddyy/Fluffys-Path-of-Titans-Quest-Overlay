@@ -1161,6 +1161,24 @@ class App:
     def quit(self) -> None:
         self.qapp.quit()  # aboutToQuit runs shutdown()
 
+    def restart_app(self) -> None:
+        """About: quit and start again the normal way, which installs a new version if there is one.
+        The new overlay waits for this one to be gone (instance.RESTART_FLAG); same arguments
+        (--with-game) as now."""
+        import subprocess
+        args = [a for a in sys.argv[1:] if a != instance.RESTART_FLAG]
+        cmd = C.start_command(instance.RESTART_FLAG, *args)
+        flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        try:
+            subprocess.Popen(cmd, cwd=str(C.ROOT), creationflags=flags, close_fds=True)
+        except OSError as e:
+            log.exception("Couldn't restart the overlay")
+            QMessageBox.warning(None, "PoT Quest Overlay", f"Couldn't restart the overlay ({e}).\n\n"
+                                "Quit it from the tray icon and start it again.")
+            return
+        log.info("Restarting the overlay")
+        self.quit()
+
     def _sync_panel(self) -> None:
         if self.panel is not None:
             self.panel.sync()
@@ -1442,14 +1460,16 @@ def main() -> int:
 
     from .appinfo import APP
     # --skip-update: restarted after an update couldn't be installed (update_on_start sees it)
-    args = sys.argv[1:]
-    sys.argv = [a for a in sys.argv if a != exe_update.SKIP_FLAG]
+    # --restarted: the control panel's Restart started us and the old overlay is quitting
+    restarted = instance.RESTART_FLAG in sys.argv
+    args = [a for a in sys.argv[1:] if a != instance.RESTART_FLAG]
+    sys.argv = [a for a in sys.argv if a not in (exe_update.SKIP_FLAG, instance.RESTART_FLAG)]
     applog.setup()  # data/overlay.log and the control panel's Log page (there may be no console)
     with_game = "--with-game" in sys.argv
     log.info("PoT Quest Overlay %s starting%s", C.app_version(), " (with the game)" if with_game else "")
     # One overlay at a time (a second one drew every marker and the legend twice). Checked before
     # the exe's update, so a second start never replaces the running one's files.
-    guard = instance.acquire()
+    guard = instance.acquire(instance.RESTART_WAIT_S) if restarted else instance.acquire()
     if guard is None:
         if with_game:  # the "Path of Titans + Overlay" shortcut: still open the game's launcher
             log.info("The overlay is already running: only opening the Alderon Games Launcher")

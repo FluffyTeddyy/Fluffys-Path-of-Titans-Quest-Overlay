@@ -12,6 +12,11 @@ import ctypes
 from ctypes import wintypes
 
 NAME = "Local\\FluffysPoTQuestOverlay"  # per Windows session; the Python and exe editions share it
+# The control panel's Restart starts a new overlay with this flag and then quits: the new one waits
+# up to RESTART_WAIT_S for the old one to be gone (so an update can replace its files) instead of
+# opening the old one's control panel.
+RESTART_FLAG = "--restarted"
+RESTART_WAIT_S = 30.0
 SYNCHRONIZE, EVENT_MODIFY_STATE = 0x00100000, 0x0002
 WAIT_OBJECT_0, WAIT_ABANDONED = 0x0, 0x80
 
@@ -66,6 +71,17 @@ def running(name: str = NAME) -> bool:
     if h:
         k32.CloseHandle(h)
     return bool(h)
+
+
+def wait_until_closed(timeout_s: float, name: str = NAME) -> bool:
+    """Wait for the running overlay to quit. True = none is running (anymore)."""
+    import time
+    end = time.monotonic() + timeout_s
+    while running(name):
+        if time.monotonic() >= end:
+            return False
+        time.sleep(0.2)
+    return True
 
 
 def ask_to_show(name: str = NAME) -> bool:

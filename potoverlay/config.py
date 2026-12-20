@@ -174,6 +174,15 @@ def module_command(module: str, *args: str) -> tuple[str, list[str]]:
     return sys.executable, ["-u", "-m", module, *args]
 
 
+def start_command(*args: str) -> list[str]:
+    """The command that starts the overlay the normal way, update check included: the exe itself,
+    or in the Python edition its launcher (`pythonw -m tools.launch`, what run.bat runs)."""
+    if FROZEN:
+        return [sys.executable, *args]
+    w = Path(sys.executable).with_name("pythonw.exe")
+    return [str(w if w.exists() else Path(sys.executable)), "-m", "tools.launch", *args]
+
+
 # Update speed presets for the tray menu: (name, minimap updates/s, in-game map updates/s, note).
 # Any other values can be set by hand as "tracking_fps" / "map_screen_fps" in config.json.
 # Rough costs on this PC: a minimap update ~30 ms of CPU, an in-game map update ~40-60 ms, so

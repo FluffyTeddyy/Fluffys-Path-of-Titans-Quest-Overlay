@@ -1,6 +1,8 @@
 """Start the overlay without a console window: run.bat and the desktop shortcut run this.
 
-    .venv\\Scripts\\pythonw.exe -m tools.launch [--with-game] [--updated]
+    .venv\\Scripts\\pythonw.exe -m tools.launch [--with-game] [--updated] [--restarted]
+
+--restarted (the control panel's Restart): first waits for the running overlay to quit.
 
 1. Checks GitHub for a newer version of the overlay and installs it (tools.self_update), unless
    --updated says run.bat just did. Its messages go to data\\overlay.log, which the control panel's
@@ -22,7 +24,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from potoverlay import applog  # noqa: E402  (no Qt)
+from potoverlay import applog, instance  # noqa: E402  (no Qt)
 
 log = logging.getLogger("launcher")
 WATCH_S = 10  # how long to watch the overlay start
@@ -61,6 +63,9 @@ def message_box(title: str, text: str) -> None:
 def main() -> int:
     applog.setup("launcher")
     args = sys.argv[1:]
+    if instance.RESTART_FLAG in args:  # the control panel's Restart: the old overlay is quitting
+        if not instance.wait_until_closed(instance.RESTART_WAIT_S):
+            log.warning("The overlay didn't quit in time for the restart; starting anyway")
     if "--updated" in args:
         args = [a for a in args if a != "--updated"]
     else:

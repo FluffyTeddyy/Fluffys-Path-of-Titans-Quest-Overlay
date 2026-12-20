@@ -81,8 +81,27 @@ def test_update_waits() -> None:
         instance.running, self_update.trim = real_running, real_trim
 
 
+def test_restart() -> None:
+    print("Restart (About page)")
+    from potoverlay import config as C
+    cmd = C.start_command(instance.RESTART_FLAG, "--with-game")
+    check("starts the launcher, so the update check runs",
+          cmd[1:] == ["-m", "tools.launch", instance.RESTART_FLAG, "--with-game"], str(cmd))
+    check("... without a console window", cmd[0].lower().endswith("pythonw.exe"), cmd[0])
+    proc = subprocess.Popen([sys.executable, "-c", "from potoverlay import instance\nimport time\n"
+                             f"g = instance.acquire(0, {NAME!r})\nprint('held', flush=True)\ntime.sleep(1.5)"],
+                            stdout=subprocess.PIPE, text=True)
+    check("the old overlay holds it", proc.stdout.readline().strip() == "held")
+    check("a short wait gives up while it runs", not instance.wait_until_closed(0.3, NAME))
+    t = time.monotonic()
+    check("the new one waits until the old one has quit",
+          instance.wait_until_closed(10, NAME) and time.monotonic() - t < 9, f"{time.monotonic() - t:.1f} s")
+    proc.wait(10)
+
+
 if __name__ == "__main__":
     test_guard()
     test_update_waits()
+    test_restart()
     print("all ok" if not failures else f"{failures} FAILED")
     sys.exit(1 if failures else 0)
