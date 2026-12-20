@@ -145,8 +145,8 @@ SALT = {
 # Riparia: picture redrawn 18 Dec 2026; its fresh water before that was traced on the old picture
 # and checked in game.
 REDRAWN = {"riparia"}
-HD_COVER = 0.5      # water on the new picture that is mostly old fresh water is taken whole
-HD_MARGIN = 2       # px: other water on the new picture counts this close to the old fresh water
+HD_MARGIN = 8       # px (~10 m): an edge moves out to the water on the new picture up to this far; water
+                    # further out or not touching the old fresh water is left out (no new water)
 HD_SEEN = 0.2       # old fresh water the new picture shows less of than this as water is kept as it was
 
 
@@ -389,10 +389,10 @@ def load_hd(map_name: str) -> np.ndarray:
 
 def redraw(map_name: str, ref: dict) -> tuple[dict, dict]:
     """The fresh water in `ref` (the map's baked data from before its picture was redrawn) with
-    its outlines redrawn on Potservers' biggest picture. Water there that is mostly old fresh water
-    is taken whole, other water only right next to it; old fresh water the new picture doesn't
-    show as water is kept as it was. Ponds checked in game snap to the pool on the new picture;
-    salt water (SALT) is left out."""
+    its outlines redrawn on Potservers' biggest picture: only the edges move, to the water there
+    within HD_MARGIN, and no new water is added. Old fresh water the new picture doesn't show as
+    water is kept as it was. Ponds checked in game snap to the pool on the new picture; salt water
+    (SALT) is left out."""
     img = load_hd(map_name)
     size = img.shape[0]
     u = size / spawnfix.IMAGE_SIZE
@@ -402,15 +402,22 @@ def redraw(map_name: str, ref: dict) -> tuple[dict, dict]:
     del score
     old = _fill(ref["zones"], size)
 
+    # the new picture's water close to the old fresh water, in pieces that touch it
+    n, lab = cv2.connectedComponents(water & cv2.dilate(old, _disc(HD_MARGIN * u)), connectivity=8)
+    touch = np.zeros(n, bool)
+    touch[np.unique(lab[old > 0])] = True
+    touch[0] = False
+    fresh = touch[lab].astype(np.uint8)
+    # a pond checked in game: the pool right there, whole (a pool, not a lake or the sea)
     n, lab, st, _ = cv2.connectedComponentsWithStats(water, connectivity=8)
-    whole = np.bincount(lab.ravel(), old.ravel(), n) >= HD_COVER * st[:, cv2.CC_STAT_AREA]
-    spots = np.zeros_like(water)  # a pond checked in game: the pool right there, whole
+    spots = np.zeros_like(water)
     for x, y, _ in CONFIRMED.get(map_name, []):
         cv2.circle(spots, (int(round(x * u)), int(round(y * u))), int(round(POND_R * u)), 1, -1)
     near = np.unique(lab[spots > 0])
-    whole[near[st[near, cv2.CC_STAT_AREA] <= BIG * u * u]] = True  # (a pool, not a lake or the sea)
-    whole[0] = False
-    fresh = (whole[lab] | (water & cv2.dilate(old, _disc(HD_MARGIN * u)))).astype(np.uint8)
+    pool = np.zeros(n, bool)
+    pool[near[st[near, cv2.CC_STAT_AREA] <= BIG * u * u]] = True
+    pool[0] = False
+    fresh |= pool[lab].astype(np.uint8)
     del lab, spots
 
     n, lab, st, cen = cv2.connectedComponentsWithStats(old, connectivity=8)
