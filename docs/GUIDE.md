@@ -126,7 +126,7 @@ All settings are listed with comments in [potoverlay/config.py](../potoverlay/co
 | `python -m tools.build_quests` | Rebuild `data/quests/*.json` from the downloaded data |
 | `python -m tools.build_item_colors` | Work out each item's marker colour from its picture on Potservers (`data/item_colors.json`) |
 | `python -m tools.trim_install` | Remove the parts of the installed packages the overlay never uses (Qt's QML engine, Designer, translations, a video library): about 180 MB. Runs by itself after setup and on every start |
-| `python -m tools.fetch_vulnona` | Re-download VulnonaMAP's water data (3 small files) and rebuild `data/freshwater/*.json` (`python -m tools.build_freshwater` rebuilds without downloading) |
+| `python -m tools.fetch_vulnona` | Re-download VulnonaMAP's water data (3 small files) and rebuild `data/freshwater/*.json` (`python -m tools.build_freshwater` rebuilds without downloading). Riparia's is left as it is: only its picture was redrawn in December 2026, so its fresh water was carried over and only the outlines redrawn (`--redraw`, see the tool's notes) |
 | `python -m tests.test_basics` | OCR, quest matching (incl. a real HUD screenshot), markers, map detection, the game's own map pictures, capture hiding |
 | `python -m tests.test_e2e` | Shows a fake minimap + quest list for a few seconds and runs the whole app against them |
 | `python -m tests.test_mapview` | In-game map detection on simulated map screens; gameplay screenshots must not trigger it |

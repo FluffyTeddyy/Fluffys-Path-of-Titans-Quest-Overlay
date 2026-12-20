@@ -82,6 +82,23 @@ def fetch_map(name: str, refresh: bool, image: bool = False) -> None:
         print(f"[{name}] map image unchanged, kept", flush=True)
 
 
+def fetch_hd(name: str) -> Path:
+    """Potservers' biggest picture of the map (16384 px JPEG, ~135 MB) for the build tools that
+    trace water: data/potservers/hd/<map>.jpg, the same version as the map picture (downloaded again
+    when that changes). Not used by the overlay itself."""
+    path = RAW / f"map_{name}.json"
+    if not path.exists():
+        save(path, fetch(f"{BASE}/maps/{name}"))
+    images = json.loads(path.read_text(encoding="utf-8"))["data"]["images"]
+    url = max((i for i in images if i["format"] == "jpeg"), key=lambda i: i["size"])["url"]
+    out, stamp = RAW / "hd" / f"{name}.jpg", RAW / "hd" / f"{name}.url"
+    if not out.exists() or not stamp.exists() or stamp.read_text(encoding="utf-8") != url:
+        print(f"[{name}] map picture {url.split('size=')[1].split('&')[0]}px (about 135 MB)...", flush=True)
+        save(out, fetch(url))
+        stamp.write_text(url, encoding="utf-8")
+    return out
+
+
 def fetch_quests(maps: tuple[str, ...], refresh: bool) -> None:
     lst_path = RAW / "quests.json"
     if refresh or not lst_path.exists():

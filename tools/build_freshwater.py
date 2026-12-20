@@ -10,6 +10,12 @@ also bridge small gaps in a stream and count as joins to the sea.
 
 VulnonaMAP uses its own coordinates; they're fitted onto ours with the waystones both have
 (typically ~0.4 grid units off, 3 px on the 4096 px map).
+
+Maps in REDRAWN (Riparia: only its picture was redrawn, the water in game is the same) are left
+alone by the normal build. Their fresh water is the one traced on the old picture, with the
+outlines redrawn on Potservers' biggest picture (16384 px, downloaded into data/potservers/hd/):
+
+    python -m tools.build_freshwater --redraw riparia <fresh water json from before the redraw>
 """
 from __future__ import annotations
 
@@ -114,29 +120,34 @@ SUPPORT = 24        # px: inland water this close to a VulnonaMAP lake, pond or 
 NAME_REACH = 98     # px (12 grid units): or this close to a water name (labels sit beside the water)
 BIG = 1600          # px area (~50 m across): on maps where VulnonaMAP has only names, water this
                     # big counts without a name next to it
-GROUP_GAP = 48      # px: on those maps, water this close to water kept counts too (a group of
-GROUP_MIN = 100     # px area: ponds, a chain of small lakes) if at least this big
 RIVER_GAP = 15      # px: gaps along a VulnonaMAP river (a bridge, trees) are closed up to this
 POND_R = 7          # px (~9 m): a pond too small or shaded to see on the map image is drawn this big
 SEA_CLEAR = 25      # px: a pond VulnonaMAP marks this close to the sea is left out (it may be the sea)
-# Maps whose sea is partly too dark to look clearly blue (Riparia's inner sea since the December
-# 2026 redraw): there the sea is also found by colour alone, so its brighter patches don't count
-# as ponds. The number (px) is the narrowest stretch of that sea: narrower arms are left out, so a
-# lake that a river joins to the sea isn't taken for the sea. (On Gondwa this swallowed big lakes.)
-DEEP_SEA = {"riparia": 15}
-SEA_RING = 8        # px: (DEEP_SEA maps) water whose surroundings this far out are
-SEA_ROUND = 0.6     # mostly (this share) that sea is sea too
 POND_WORDS = re.compile(r"\b(pond|ponds|puddle|pool|spring|springs)\b", re.I)
 
 # Water checked in game (map image pixels: where the player stood drinking, found from the
 # minimap of a screenshot). Kept even where the map image shows no water.
 CONFIRMED = {
     "riparia": [
-        (2480, 1112, "Volcano south puddle"),   # pond in a clearing on Volcano Islands
-        (1977, 3575, "Hollow Hills Pond 3"),    # puddle in a crater
-        (2050, 3452, "Hollow Hills Pond 2"),    # puddle in a crater
+        (2476, 1120, "Volcano south puddle"),   # pond in a clearing on Volcano Islands
+        (1978, 3560, "Hollow Hills Pond 3"),    # puddle in a crater
+        (2050, 3438, "Hollow Hills Pond 2"),    # puddle in a crater
     ],
 }
+# Water checked in game to be salt: left out, with any fresh water touching it.
+SALT = {
+    "riparia": [(1000, 2543, "Steep Run Blue Pond")],  # a blue pool on its own, but salt
+}
+
+# Maps whose picture was redrawn while the water in game stayed the same. Their fresh water is
+# carried over from before and only its outlines are redrawn, on Potservers' biggest picture
+# (python -m tools.build_freshwater --redraw), so a normal build leaves them alone.
+# Riparia: picture redrawn 18 Dec 2026; its fresh water before that was traced on the old picture
+# and checked in game.
+REDRAWN = {"riparia"}
+HD_COVER = 0.5      # water on the new picture that is mostly old fresh water is taken whole
+HD_MARGIN = 2       # px: other water on the new picture counts this close to the old fresh water
+HD_SEEN = 0.2       # old fresh water the new picture shows less of than this as water is kept as it was
 
 
 def guides(recs: list[dict], to_px, size: int) -> tuple[np.ndarray, np.ndarray, dict]:
@@ -198,15 +209,25 @@ def guides(recs: list[dict], to_px, size: int) -> tuple[np.ndarray, np.ndarray, 
     return shapes, rivers, names
 
 
+def _odd(px: float) -> int:
+    return max(1, int(round(px))) | 1
+
+
+def _disc(r: float) -> np.ndarray:
+    return cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * int(round(r)) + 1,) * 2)
+
+
 def pond_at(img: np.ndarray, x: float, y: float, search: int = 14) -> np.ndarray:
     """A small pond at (x, y), as a mask the size of the map: the blue patch right there on the
     map image (a pool shows bluer than the rock and grass around it), or a small round pond where
-    the map shows none (too small, or under trees)."""
+    the map shows none (too small, or under trees). x, y and sizes are in px of the 4096 px map;
+    the image may be bigger."""
     size = img.shape[0]
+    u = size / spawnfix.IMAGE_SIZE
     out = np.zeros((size, size), np.uint8)
-    x, y = int(round(x)), int(round(y))
+    x, y, search = int(round(x * u)), int(round(y * u)), int(round(search * u))
     x0, y0 = max(0, x - search), max(0, y - search)
-    patch = cv2.GaussianBlur(img[y0:y + search + 1, x0:x + search + 1].astype(np.float32), (3, 3), 0)
+    patch = cv2.GaussianBlur(img[y0:y + search + 1, x0:x + search + 1].astype(np.float32), (_odd(3 * u),) * 2, 0)
     blue = patch[..., 0] - patch[..., 2]
     disc = np.zeros(blue.shape, np.uint8)
     cv2.circle(disc, (x - x0, y - y0), search, 1, -1)
@@ -216,26 +237,12 @@ def pond_at(img: np.ndarray, x: float, y: float, search: int = 14) -> np.ndarray
         if n > 1:  # the bluest patch: the pool, not a shadow beside it
             peak = [float(blue[lab == j].max()) for j in range(1, n)]
             i = 1 + int(np.argmax(peak))
-            if 4 <= st[i, cv2.CC_STAT_AREA] <= 400:
-                blob = cv2.dilate((lab == i).astype(np.uint8), np.ones((3, 3), np.uint8))
+            if 4 * u * u <= st[i, cv2.CC_STAT_AREA] <= 400 * u * u:
+                blob = cv2.dilate((lab == i).astype(np.uint8), np.ones((_odd(3 * u),) * 2, np.uint8))
                 out[y0:y0 + blob.shape[0], x0:x0 + blob.shape[1]] = blob
                 return out
-    cv2.circle(out, (x, y), POND_R, 1, -1)
+    cv2.circle(out, (x, y), int(round(POND_R * u)), 1, -1)
     return out
-
-
-_RING = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * SEA_RING + 1,) * 2)
-
-
-def _all_sea(lab: np.ndarray, st: np.ndarray, i: int, reach: np.ndarray | None) -> bool:
-    """Water piece i has the sea (reach) nearly all round it: shallows between rocks, where channels meet."""
-    if reach is None:
-        return False
-    x, y, w, h = st[i, :4]
-    x0, y0, x1, y1 = max(0, x - SEA_RING), max(0, y - SEA_RING), x + w + SEA_RING, y + h + SEA_RING
-    one = (lab[y0:y1, x0:x1] == i).astype(np.uint8)
-    around = (cv2.dilate(one, _RING) - one).astype(bool)
-    return bool(reach[y0:y1, x0:x1][around].mean() > SEA_ROUND)
 
 
 def build(map_name: str) -> tuple[dict, dict]:
@@ -251,7 +258,7 @@ def build(map_name: str) -> tuple[dict, dict]:
         return spawnfix.correct(map_name, g * (spawnfix.IMAGE_SIZE / spawnfix.GRID)) * (size / spawnfix.IMAGE_SIZE)
 
     shapes, rivers, names = guides(recs, to_px, size)
-    names_only = not rivers.any() and shapes.sum() < BIG  # no lakes or rivers drawn (a small pond at most)
+    names_only = not shapes.any() and not rivers.any()
 
     markers = json.loads((C.DATA_DIR / "potservers" / f"map_{map_name}.json").read_text(encoding="utf-8"))
     score, loose = F.water_score(img, markers["data"].get("markers", []), map_name)
@@ -264,16 +271,8 @@ def build(map_name: str) -> tuple[dict, dict]:
     keep[0] = False
     water = keep[lab].astype(np.uint8)
     del lab, wet, score
-    sea = F.ocean(water, rivers)
-    reach = None  # (DEEP_SEA maps) the sea by colour with its narrow arms, and whatever they join
-    if map_name in DEEP_SEA:  # the sea also by colour alone, without its narrow arms (rivers, creeks)
-        deep, _ = F.water_score(img, markers["data"].get("markers", []), map_name, blue_only=False)
-        deep = cv2.morphologyEx((deep > 0).astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
-        reach = F.ocean(deep, bridge=3)
-        k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (DEEP_SEA[map_name],) * 2)
-        sea |= F.ocean(cv2.morphologyEx(deep, cv2.MORPH_OPEN, k), bridge=3)
-        del deep
-    sea = cv2.dilate(sea, np.ones((5, 5), np.uint8))
+
+    sea = cv2.dilate(F.ocean(water, rivers), np.ones((5, 5), np.uint8))
     inland = water & (1 - sea)
     if rivers.any():  # close small gaps along rivers (bridges, trees), never into the sea
         near_river = cv2.dilate(rivers, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)))
@@ -289,26 +288,8 @@ def build(map_name: str) -> tuple[dict, dict]:
     area = st[:, cv2.CC_STAT_AREA]
     keep = (area >= 24) & (supported | (names_only & (area >= BIG)))
     keep[0] = False
-    in_sea = [i for i in np.flatnonzero(keep) if _all_sea(lab, st, i, reach)]
-    keep[in_sea] = False
-    grouped = []
-    if names_only:  # ponds in a group with one kept above (hot springs, a chain of small lakes)
-        free = (area >= GROUP_MIN) & ~keep
-        free[in_sea] = False
-        free[0] = False
-        k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * GROUP_GAP + 1,) * 2)
-        while True:
-            near = np.bincount(lab.ravel(), cv2.dilate(keep[lab].astype(np.uint8), k).ravel(), n) > 0
-            reached = np.flatnonzero(near & free)
-            free[reached] = False
-            new = [i for i in reached if not _all_sea(lab, st, i, reach)]
-            if not new:
-                break
-            keep[new] = True
-            grouped += new
     fresh = keep[lab].astype(np.uint8)
-    del lab, reach
-    in_sea = [(cen[i].round().tolist(), int(area[i])) for i in in_sea]
+    del lab
 
     # Ponds VulnonaMAP knows that don't show on the map image (too small, or shaded): every one
     # checked in game was real. Its pond shapes, then pond names with no water around them; never
@@ -316,7 +297,7 @@ def build(map_name: str) -> tuple[dict, dict]:
     near_sea = cv2.dilate(sea, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * SEA_CLEAR + 1,) * 2))
     seen = cv2.dilate(fresh, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * SUPPORT + 1,) * 2))
     added = []
-    ns, lab, _, cs = cv2.connectedComponentsWithStats(shapes, connectivity=8)
+    ns, lab, _, cs = cv2.connectedComponentsWithStats(shapes, connectivity=8)  # (n, cen kept for the notes)
     for i in range(1, ns):
         one = lab == i
         if not seen[one].any() and not near_sea[one].any():
@@ -337,12 +318,14 @@ def build(map_name: str) -> tuple[dict, dict]:
             fresh |= pond_at(img, x, y)
             added.append((nm + " (checked in game)", [x, y]))
 
+    fresh, salt = _without_salt(fresh, water, map_name)
+    names = {nm: xy for nm, xy in names.items() if nm not in salt}
+
     notes = {
         "ponds_added": added,
+        "salt_left_out": salt,
         "kept_on_size_only": [(cen[i].round().tolist(), int(area[i])) for i in range(1, n)
-                              if keep[i] and not supported[i] and i not in grouped],
-        "sea_all_round": in_sea,
-        "kept_in_a_group": [(cen[i].round().tolist(), int(area[i])) for i in grouped],
+                              if keep[i] and not supported[i]],
         "dropped_big": [(cen[i].round().tolist(), int(area[i])) for i in range(1, n)
                         if not keep[i] and area[i] >= 400],
         "names_without_water": [nm for nm, (x, y) in names.items()
@@ -359,20 +342,134 @@ def build(map_name: str) -> tuple[dict, dict]:
     }, notes
 
 
-def main() -> int:
-    out_dir = C.DATA_DIR / "freshwater"
-    out_dir.mkdir(parents=True, exist_ok=True)
+def _without_salt(fresh: np.ndarray, water: np.ndarray, map_name: str) -> tuple[np.ndarray, list[str]]:
+    """`fresh` minus the water checked in game to be salt (SALT) and any fresh water touching it;
+    `water` is all the water on the map image, both masks the image's size."""
+    spots = SALT.get(map_name, [])
+    if not spots:
+        return fresh, []
+    u = fresh.shape[0] / spawnfix.IMAGE_SIZE
+    _, wlab = cv2.connectedComponents(water, connectivity=8)
+    salt = np.zeros_like(fresh)
+    for x, y, _ in spots:
+        cv2.circle(salt, (int(round(x * u)), int(round(y * u))), int(round(POND_R * u)), 1, -1)
+    ids = np.unique(wlab[salt > 0])
+    salt |= np.isin(wlab, ids[ids > 0]).astype(np.uint8)
+    del wlab
+    touch = cv2.dilate(salt, _disc(2 * u))
+    n, lab = cv2.connectedComponents(fresh, connectivity=8)
+    bad = np.unique(lab[touch > 0])
+    fresh = (fresh & ~np.isin(lab, bad[bad > 0])).astype(np.uint8)
+    return fresh, [nm for _, _, nm in spots]
+
+
+def _fill(zones: list, size: int) -> np.ndarray:
+    """Baked outlines (px of the 4096 px map, even-odd) back to a mask size x size."""
+    u = size / spawnfix.IMAGE_SIZE
+    mask = np.zeros((size, size), np.uint8)
+    for z in zones:
+        p = np.round(np.asarray(z, np.float64) * u - 0.5).astype(np.int32)  # (outlines() adds half a px)
+        x0, y0 = np.maximum(p.min(0) - 1, 0)
+        x1, y1 = np.minimum(p.max(0) + 2, size)
+        sub = np.zeros((y1 - y0, x1 - x0), np.uint8)
+        cv2.fillPoly(sub, [p - (x0, y0)], 1)
+        mask[y0:y1, x0:x1] ^= sub
+    return mask
+
+
+def load_hd(map_name: str) -> np.ndarray:
+    """Potservers' biggest picture of the map, at half size (8192 px for the 16384 px one)."""
+    from tools import fetch_potservers
+    path = fetch_potservers.fetch_hd(map_name)
+    img = cv2.imdecode(np.fromfile(str(path), np.uint8), cv2.IMREAD_REDUCED_COLOR_2)
+    if img is None:
+        raise ValueError(f"can't read {path}")
+    return img
+
+
+def redraw(map_name: str, ref: dict) -> tuple[dict, dict]:
+    """The fresh water in `ref` (the map's baked data from before its picture was redrawn) with
+    its outlines redrawn on Potservers' biggest picture. Water there that is mostly old fresh water
+    is taken whole, other water only right next to it; old fresh water the new picture doesn't
+    show as water is kept as it was. Ponds checked in game snap to the pool on the new picture;
+    salt water (SALT) is left out."""
+    img = load_hd(map_name)
+    size = img.shape[0]
+    u = size / spawnfix.IMAGE_SIZE
+    markers = json.loads((C.DATA_DIR / "potservers" / f"map_{map_name}.json").read_text(encoding="utf-8"))
+    score, _ = F.water_score(img, markers["data"].get("markers", []), map_name)
+    water = cv2.morphologyEx((score > 0).astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    del score
+    old = _fill(ref["zones"], size)
+
+    n, lab, st, _ = cv2.connectedComponentsWithStats(water, connectivity=8)
+    whole = np.bincount(lab.ravel(), old.ravel(), n) >= HD_COVER * st[:, cv2.CC_STAT_AREA]
+    spots = np.zeros_like(water)  # a pond checked in game: the pool right there, whole
+    for x, y, _ in CONFIRMED.get(map_name, []):
+        cv2.circle(spots, (int(round(x * u)), int(round(y * u))), int(round(POND_R * u)), 1, -1)
+    near = np.unique(lab[spots > 0])
+    whole[near[st[near, cv2.CC_STAT_AREA] <= BIG * u * u]] = True  # (a pool, not a lake or the sea)
+    whole[0] = False
+    fresh = (whole[lab] | (water & cv2.dilate(old, _disc(HD_MARGIN * u)))).astype(np.uint8)
+    del lab, spots
+
+    n, lab, st, cen = cv2.connectedComponentsWithStats(old, connectivity=8)
+    unseen = np.bincount(lab.ravel(), water.ravel(), n) < HD_SEEN * st[:, cv2.CC_STAT_AREA]
+    unseen[0] = False
+    fresh |= unseen[lab].astype(np.uint8)
+    kept = [((cen[i] / u).round().tolist(), int(st[i, cv2.CC_STAT_AREA] / u / u)) for i in np.flatnonzero(unseen)]
+    del lab, old
+    for x, y, _ in CONFIRMED.get(map_name, []):
+        fresh |= pond_at(img, x, y)
+    fresh, salt = _without_salt(fresh, water, map_name)
+    del water, img
+
+    # tidy up: fill pinholes, drop specks
+    n, lab, st, _ = cv2.connectedComponentsWithStats(1 - fresh, connectivity=4)
+    hole = st[:, cv2.CC_STAT_AREA] < 4 * u * u
+    hole[[0, lab[0, 0]]] = False  # (0: the fresh water itself; the corner: everything around it)
+    fresh |= hole[lab].astype(np.uint8)
+    n, lab, st, _ = cv2.connectedComponentsWithStats(fresh, connectivity=8)
+    big = st[:, cv2.CC_STAT_AREA] >= 4 * u * u
+    big[0] = False
+    fresh = big[lab].astype(np.uint8)
+    del lab
+
+    zones = F.outlines(fresh, (spawnfix.IMAGE_SIZE,) * 2, eps=1.5)
+    return {
+        **{k: v for k, v in ref.items() if k not in ("zones", "names")},
+        "zones": [[[round(x, 1), round(y, 1)] for x, y in z] for z in zones],
+        "names": [nm for nm in ref.get("names", []) if nm["name"] not in salt],
+    }, {"kept_as_before": kept, "salt_left_out": salt}
+
+
+def _write(m: str, data: dict, notes: dict) -> None:
+    F.path(m).write_text(json.dumps(data, separators=(",", ":")) + "\n", encoding="utf-8")
+    print(f"[{m}] {len(data['zones'])} outlines, {len(data['names'])} names, "
+          f"coordinates fitted to {data['fit_error_grid']} grid units -> {F.path(m).name}")
+    for k, v in notes.items():
+        if v:
+            print(f"    {k.replace('_', ' ')}: {v}")
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    (C.DATA_DIR / "freshwater").mkdir(parents=True, exist_ok=True)
+    if argv[:1] == ["--redraw"]:
+        if len(argv) != 3:
+            print("usage: python -m tools.build_freshwater --redraw <map> <its fresh water json from before "
+                  "the picture was redrawn, e.g. from git show v1.2.7:data/freshwater/riparia.json>")
+            return 2
+        m, ref = argv[1], json.loads(open(argv[2], encoding="utf-8-sig").read())
+        _write(m, *redraw(m, ref))
+        return 0
     for m in MAPS:
-        if not (RAW / f"{m}.txt").exists():
+        if m in REDRAWN:
+            print(f"[{m}] left as it is: its fresh water is carried over from before its picture was redrawn")
+        elif not (RAW / f"{m}.txt").exists():
             print(f"[{m}] no VulnonaMAP data (run python -m tools.fetch_vulnona)")
-            continue
-        data, notes = build(m)
-        F.path(m).write_text(json.dumps(data, separators=(",", ":")) + "\n", encoding="utf-8")
-        print(f"[{m}] {len(data['zones'])} outlines, {len(data['names'])} names, "
-              f"coordinates fitted to {data['fit_error_grid']} grid units -> {F.path(m).name}")
-        for k, v in notes.items():
-            if v:
-                print(f"    {k.replace('_', ' ')}: {v}")
+        else:
+            _write(m, *build(m))
     return 0
 
 

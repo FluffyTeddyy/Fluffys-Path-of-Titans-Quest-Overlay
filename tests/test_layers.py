@@ -353,12 +353,15 @@ def test_fresh_water() -> None:
     check("riparia: a delta arm by Cedrus Forest is sea, not fresh", not inside(rip, 1318, 1883))
     check("riparia: the river down to the SW corner is fresh", inside(rip, 339, 3828))
     check("gondwa: snow isn't water", not inside(gondwa, 2985, 1756))
-    # Ponds checked in game (you could drink there), though the map image barely shows them
-    # (positions on the map picture redrawn in December 2026, same as CONFIRMED in tools/build_freshwater.py).
+    # Ponds checked in game (you could drink there), though the map image barely shows them.
     near = [any(inside(rip, x + dx, y + dy) for dx in range(-10, 11, 2) for dy in range(-10, 11, 2))
-            for x, y in ((2480, 1112), (1977, 3575), (2050, 3452))]
+            for x, y in ((2476, 1120), (1978, 3560), (2050, 3438))]
     check("riparia: the ponds checked in game are marked (Volcano Islands, 2 in Hollow Hills craters)",
           all(near), str(near))
+    # Steep Run Blue Pond is salt water (checked in game).
+    check("riparia: Steep Run Blue Pond isn't fresh",
+          not any(inside(rip, 1000 + dx, 2543 + dy) for dx in range(-20, 21, 4) for dy in range(-20, 21, 4)))
+    check("riparia: no Steep Run Blue Pond label", all(n != "Steep Run Blue Pond" for n, _, _ in rip.names))
 
     from PySide6.QtWidgets import QApplication
 
