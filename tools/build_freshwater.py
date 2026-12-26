@@ -173,6 +173,20 @@ CONFIRMED = {
         (2050, 3438, "Hollow Hills Pond 2"),    # puddle in a crater
     ],
 }
+# Larger inland lakes confirmed on a map without VulnonaMAP water entries yet: (x, y, radius, name).
+# Keeps inland water components at (x, y), or traces the cooler water-coloured basin inside radius.
+CONFIRMED_LAKES = {
+    "gondwa_tlc": [
+        (2454, 445, 110, "Hunters Thicket oasis"),
+        (2045, 2055, 45, "Sharptooth Marsh pond"),
+        (2564, 2464, 100, "Green Valley canyon lake"),
+        (2556, 2638, 45, "Green Valley east pond"),
+        (2354, 2675, 80, "Green Valley west lake"),
+        (1686, 3515, 95, "Red Island NW channel"),
+        (2025, 3623, 75, "Red Island NE lagoon"),
+        (1820, 3863, 95, "Red Island south caldera"),
+    ],
+}
 # Water checked in game to be salt: left out, with any fresh water touching it.
 SALT = {
     "riparia": [(1000, 2543, "Steep Run Blue Pond")],  # a blue pool on its own, but salt
@@ -367,6 +381,35 @@ def build(map_name: str) -> tuple[dict, dict]:
         if not fresh[max(0, y - POND_R):y + POND_R, max(0, x - POND_R):x + POND_R].any():
             fresh |= pond_at(img, x, y)
             added.append((nm + " (checked in game)", [x, y]))
+
+    if CONFIRMED_LAKES.get(map_name):
+        _, ilab, ist, _ = cv2.connectedComponentsWithStats(inland, connectivity=8)
+        for x, y, rad, nm in CONFIRMED_LAKES[map_name]:
+            x0, y0 = max(0, x - rad), max(0, y - rad)
+            x1, y1 = min(size, x + rad), min(size, y + rad)
+            disc = np.zeros((y1 - y0, x1 - x0), np.uint8)
+            cv2.circle(disc, (x - x0, y - y0), max(16, int(rad * 0.65)), 1, -1)
+            hit = [int(c) for c in np.unique(ilab[y0:y1, x0:x1][disc == 1])
+                   if c > 0 and ist[c, cv2.CC_STAT_AREA] <= 5000]
+            if hit and sum(int(ist[c, cv2.CC_STAT_AREA]) for c in hit) >= 150:
+                for c in hit:
+                    fresh[ilab == c] = 1
+            else:
+                patch = cv2.GaussianBlur(img[y0:y1, x0:x1].astype(np.float32), (5, 5), 0)
+                cool = 0.5 * (patch[..., 0] + patch[..., 1]) - patch[..., 2]  # teal/blue vs rock/red
+                med = float(np.median(cool))
+                local = ((cool > max(med + 8.0, -5.0)) & (disc == 1)).astype(np.uint8)
+                local = cv2.morphologyEx(local, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+                local = cv2.morphologyEx(local, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+                nl, llab, lst, _ = cv2.connectedComponentsWithStats(local, connectivity=8)
+                cands = [j for j in range(1, nl) if lst[j, cv2.CC_STAT_AREA] >= 60]
+                if cands:
+                    j = max(cands, key=lambda k: float(cool[llab == k].mean()) * np.sqrt(lst[k, cv2.CC_STAT_AREA]))
+                    fresh[y0:y1, x0:x1][llab == j] = 1
+                else:
+                    fresh |= pond_at(img, x, y)
+            added.append((nm, [x, y]))
+        del ilab
 
     fresh, salt = _without_salt(fresh, water, map_name)
     names = {nm: xy for nm, xy in names.items() if nm not in salt}
