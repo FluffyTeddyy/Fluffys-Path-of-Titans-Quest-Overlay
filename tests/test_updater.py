@@ -128,6 +128,25 @@ def main() -> int:
     ids = {q.get("id") for q in out}
     check("builder skips quests no longer in Potservers' list", removed["id"] not in ids,
           f"{stale_name} (same name still listed elsewhere: {still_listed})")
+
+    # Security: only HTTPS potservers.net URLs are accepted, and unsafe quest IDs cannot escape quests/.
+    bad_urls = ("http://potservers.net/api/v1/quests", "https://evil.example/x", "file:///C:/Windows/win.ini")
+    rejected = 0
+    for u in bad_urls:
+        try:
+            F.check_url(u)
+        except ValueError:
+            rejected += 1
+    check("check_url allows https://potservers.net and rejects http/other hosts/file",
+          F.check_url("https://potservers.net/api/v1/maps/gondwa_tlc") == "https://potservers.net/api/v1/maps/gondwa_tlc"
+          and rejected == len(bad_urls), f"{rejected}/{len(bad_urls)} rejected")
+    evil_list = {"data": [{"id": "../../escaped", "map": "riparia", "url": "https://potservers.net/api/v1/quests/x"}],
+                 "meta": {"updated_at": "2026-11-12T00:00:00Z"}}
+    (raw / "quests.json").write_text(json.dumps(evil_list), encoding="utf-8")
+    calls.clear()
+    F.fetch_quests(("riparia",), refresh=False)
+    check("unsafe quest IDs with path traversal are ignored", not calls and not (tmp / "escaped.json").exists())
+
     print("\nALL PASSED" if failures == 0 else f"\n{failures} FAILED")
     return 1 if failures else 0
 

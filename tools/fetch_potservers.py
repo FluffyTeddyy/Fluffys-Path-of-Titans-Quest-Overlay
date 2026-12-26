@@ -12,32 +12,54 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
 from potoverlay import config as C
 
 BASE = "https://potservers.net/api/v1"
+ALLOWED_HOST = "potservers.net"
 MAPS = ("riparia", "gondwa", "gondwa_tlc", "panjura")
 RAW = C.DATA_DIR / "potservers"
 HEADERS = {"User-Agent": "pot-quest-overlay/0.1 (personal minimap overlay)"}
 MIN_INTERVAL = 0.6  # seconds between requests (100/min)
+_SAFE_ID = re.compile(r"^[A-Za-z0-9_-]+$")
 
 _last = 0.0
 
 
+def check_url(url: str) -> str:
+    """Only HTTPS requests to Potservers itself (never http://, file://, or another host)."""
+    u = urllib.parse.urlsplit(url)
+    if u.scheme != "https" or (u.hostname or "").lower() != ALLOWED_HOST:
+        raise ValueError(f"refusing unexpected URL: {url!r}")
+    return url
+
+
+class _SameHostRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        check_url(urllib.parse.urljoin(req.full_url, newurl))
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_OPENER = urllib.request.build_opener(_SameHostRedirect())
+
+
 def fetch(url: str, retries: int = 4) -> bytes:
     global _last
+    check_url(url)
     for attempt in range(retries):
         wait = MIN_INTERVAL - (time.monotonic() - _last)
         if wait > 0:
             time.sleep(wait)
         _last = time.monotonic()
         try:
-            with urllib.request.urlopen(urllib.request.Request(url, headers=HEADERS), timeout=120) as r:
+            with _OPENER.open(urllib.request.Request(url, headers=HEADERS), timeout=120) as r:
                 return r.read()
         except urllib.error.HTTPError as e:
             if e.code == 429 or e.code >= 500:
@@ -75,6 +97,8 @@ def fetch_map(name: str, refresh: bool, image: bool = False) -> None:
     out = C.MAPS_DIR / f"{name}.webp"
     # The image URL carries a version (?v=...): only download when it changed (or is missing).
     if image or not out.exists() or (refresh and url != old_url):
+        if not url:
+            raise ValueError(f"no 4096px webp image URL in {path.name}")
         print(f"[{name}] map image 4096px...", flush=True)
         save(out, fetch(url))
         print(f"[{name}] saved {out.name} ({out.stat().st_size / 1e6:.1f} MB)", flush=True)
@@ -104,10 +128,10 @@ def fetch_quests(maps: tuple[str, ...], refresh: bool) -> None:
     if refresh or not lst_path.exists():
         save(lst_path, fetch(f"{BASE}/quests"))
     listing = json.loads(lst_path.read_text(encoding="utf-8"))["data"]
-    quests = [q for q in listing if q.get("map") in maps]
+    quests = [q for q in listing if q.get("map") in maps and _SAFE_ID.match(str(q.get("id") or ""))]
     qdir = RAW / "quests"
     # Quests removed from the game (gone from the list) must not linger in the quest files.
-    current = {q["id"] for q in listing}
+    current = {q["id"] for q in listing if _SAFE_ID.match(str(q.get("id") or ""))}
     stale = [p for p in qdir.glob("*.json") if p.stem not in current] if qdir.exists() else []
     for p in stale:
         p.unlink()
