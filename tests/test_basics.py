@@ -290,9 +290,12 @@ def test_map_detection() -> None:
     from potoverlay.locator import MapLocator, build_minimap_mask, imread_any
     from potoverlay.mapdetect import MultiMapTracker
 
-    if not all(C.map_image_path(m) for m in ("gondwa", "panjura", "riparia")):
+    all_maps = ["gondwa", "gondwa_tlc", "panjura", "riparia"]
+    if not all(C.map_image_path(m) for m in all_maps):
         print("maps not downloaded; skipping map detection")
         return
+    check("map display names handle Gondwa TLC",
+          C.map_display_name("gondwa_tlc") == "Gondwa TLC" and C.map_display_name("riparia") == "Riparia")
     print("automatic map detection (screenshot is Riparia)")
     shot = imread_any(Path(__file__).parent / "fixtures" / "hud_1920x1200.png")
     crop = shot[77:77 + 274, 1625:1625 + 274]
@@ -305,7 +308,7 @@ def test_map_detection() -> None:
         cache[n].reset()
         return cache[n]
 
-    t = MultiMapTracker(["gondwa", "panjura", "riparia"], "gondwa", make, search_after_s=0.5)
+    t = MultiMapTracker(all_maps, "gondwa", make, search_after_s=0.5)
     now, steps, switched_to = 0.0, 0, None
     while steps < 40 and switched_to is None:
         name, loc, fix, sw = t.step(crop, mask, 2.0, now)
@@ -318,15 +321,22 @@ def test_map_detection() -> None:
 
     check("found: the other maps are unloaded", sorted(t._locators) == ["riparia"], str(sorted(t._locators)))
 
+    # Synthetic minimap crop from Gondwa TLC must switch from Gondwa to Gondwa TLC (not stay on Gondwa).
+    gt_img = imread_any(C.map_image_path("gondwa_tlc"))
+    gt_crop = cv2.resize(gt_img[1500:1900, 1500:1900], (274, 274))
+    t_gt = MultiMapTracker(all_maps, "gondwa", make, search_after_s=0.5)
+    gt_sw = next((n for i in range(40) for n, _, _, s in [t_gt.step(gt_crop, mask, 2.0, i * 0.1)] if s), None)
+    check("switched from Gondwa to Gondwa TLC", gt_sw == "gondwa_tlc", str(gt_sw))
+
     blank = np.full_like(crop, 35)
     noise = np.random.default_rng(3).integers(0, 255, crop.shape, dtype=np.uint8)
-    t2 = MultiMapTracker(["gondwa", "panjura", "riparia"], "riparia", make, search_after_s=0.0)
+    t2 = MultiMapTracker(all_maps, "riparia", make, search_after_s=0.0)
     bad = [n for i in range(30) for n, _, _, sw in [t2.step(blank if i % 2 else noise, mask, 2.0, i * 0.1)] if sw]
     check("menus / loading screens never switch the map", not bad, str(bad))
 
     # Once found, a menu (no match) doesn't load the other maps; F9 searches again for a while.
     print("map search only at start and on F9")
-    t3 = MultiMapTracker(["gondwa", "panjura", "riparia"], "riparia", make, search_after_s=0.5)
+    t3 = MultiMapTracker(all_maps, "riparia", make, search_after_s=0.5)
     t3.step(crop, mask, 2.0, 0.0)
     check("found at once: nothing else loaded", t3.locked and sorted(t3._locators) == ["riparia"])
     for i in range(1, 40):  # 4 s in a menu
@@ -338,10 +348,10 @@ def test_map_detection() -> None:
         t3.step(blank, mask, 2.0, i * 0.1)
         if t3.searching:
             tried.add(t3.searching)
-    check("F9: the other maps are tried", tried == {"gondwa", "panjura"}, str(sorted(tried)))
+    check("F9: the other maps are tried", tried == {"gondwa", "gondwa_tlc", "panjura"}, str(sorted(tried)))
     check("F9 search over: unloaded again", sorted(t3._locators) == ["riparia"] and not t3.searching,
           str(sorted(t3._locators)))
-    t4 = MultiMapTracker(["gondwa", "panjura", "riparia"], "gondwa", make, search_after_s=0.5)
+    t4 = MultiMapTracker(all_maps, "gondwa", make, search_after_s=0.5)
     t4.locked = True  # e.g. played on Gondwa, then changed server to Riparia
     t4.request_search(0.0)
     sw = [n for i in range(40) for n, _, _, s in [t4.step(crop, mask, 2.0, i * 0.1)] if s]

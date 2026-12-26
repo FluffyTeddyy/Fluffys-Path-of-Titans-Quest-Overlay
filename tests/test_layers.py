@@ -35,12 +35,14 @@ def check(name, cond, detail=""):
 
 def test_data() -> None:
     print("fish spawn data")
-    counts = {m: len(next(iter(load_layers(m, ["fish_spawn"])), None).points) for m in ("riparia", "gondwa", "panjura")}
-    check("fish spawns on all three maps", all(v > 100 for v in counts.values()), str(counts))
+    counts = {m: len(next(iter(load_layers(m, ["fish_spawn"])), None).points)
+              for m in ("riparia", "gondwa", "gondwa_tlc", "panjura")}
+    check("fish spawns on all four maps", all(v > 100 for v in counts.values()), str(counts))
     check("krill only where the data has it", "krill" in available_kinds("gondwa")
+          and "krill" in available_kinds("gondwa_tlc")
           and "krill" not in available_kinds("panjura"))
     # Fish spawn in water: on the map image, water is blue-ish (more blue than red).
-    for m in ("riparia", "gondwa"):
+    for m in ("riparia", "gondwa", "gondwa_tlc"):
         img = imread_any(C.map_image_path(m))
         pts = load_layers(m, ["fish_spawn"])[0].points.astype(int)
         blur = cv2.blur(img, (9, 9))  # small area around each point, not one pixel
@@ -312,6 +314,8 @@ def test_hud_objectives_and_hoard() -> None:
     beach = hoard_kinds(_map_data("riparia")["markers"], ["Starfish", "Fish Bones", "Wind Blown Branches", "Clam"])
     check("names match exactly-ish: Starfish/Fish Bones/Wind Blown Branches aren't Glow Starfish/Bones/Branches",
           beach == ["starfish", "fish_bones", "wind_blown_branches", "clams"], str([names.get(k) for k in beach]))
+    check("Gondwa TLC: Hoard 'Cicada Molt' matches cicada_shed directly",
+          hoard_kinds(_map_data("gondwa_tlc")["markers"], ["Cicada Molt"]) == ["cicada_shed"])
     odd = ["Quests", "Hoard: Lumberjack", "Collect as much as you can", "Branches, Wind Blown Branches,",
            "Peeling Bark, Charred Wood"]
     o = ActiveQuestTracker(db)
@@ -335,7 +339,7 @@ def test_fresh_water() -> None:
         return sum(cv2.pointPolygonTest(p.astype(np.float32).reshape(-1, 1, 2), (x, y), False) >= 0
                    for p in fw.polys) % 2 == 1
 
-    for m in ("riparia", "gondwa", "panjura"):
+    for m in ("riparia", "gondwa", "gondwa_tlc", "panjura"):
         fw = F.load(m)
         mask = np.zeros((1024, 1024), np.uint8)
         cv2.fillPoly(mask, [(p / 4).astype(np.int32) for p in fw.polys], 1)
@@ -344,6 +348,9 @@ def test_fresh_water() -> None:
     gondwa = F.load("gondwa")
     check("gondwa: the open sea is not fresh", not any(inside(gondwa, x, y) for x, y in
                                                        ((200, 200), (3900, 2000), (2000, 3950), (300, 3000))))
+    gtlc = F.load("gondwa_tlc")
+    check("gondwa_tlc: the open sea is not fresh", not any(inside(gtlc, x, y) for x, y in
+                                                           ((200, 200), (3900, 2000), (2000, 3950), (300, 3000))))
     rip = F.load("riparia")
     # Ponds by Black Fern Hills (seen on the map image), and a grey cliff edge next to them.
     check("riparia: Black Fern Hills ponds are fresh",
@@ -505,6 +512,13 @@ def test_underwater() -> None:
     check("seabed items are underwater (anemones, starfish), floating and land ones aren't",
           share["sea_anemone"] > 0.8 and share["starfish"] > 0.8 and share["lake_weed"] < 0.05
           and share["berry"] == 0 and share["roots"] < 0.01, str({k: round(v, 2) for k, v in share.items()}))
+    gt_spawns = spawn_index("gondwa_tlc")
+    gt_uw = underwater.load("gondwa_tlc")
+    gt_share = {k: float(gt_uw.mask(gt_spawns[k]).mean()) for k in ("abyssal_clay", "pearl", "berry", "roots")}
+    check("gondwa_tlc: seabed items are underwater, land ones aren't",
+          gt_share["abyssal_clay"] > 0.8 and gt_share["pearl"] > 0.7
+          and gt_share["berry"] == 0 and gt_share["roots"] < 0.01,
+          str({k: round(v, 2) for k, v in gt_share.items()}))
 
     db = QuestDB.load(C.quest_file("riparia"), "riparia")
     lines = ["Quests", "Gifts from the Sea", "- Collect 15 Conch 0/15", "- Collect 15 Starfish 0/15",
@@ -583,10 +597,11 @@ def test_places() -> None:
     from potoverlay.app import TrackerWorker
     from potoverlay.layers import layer_legend, place_counts, place_layers
     from potoverlay.mapview import layout_view_layer
-    n = {m: place_counts(m) for m in ("riparia", "gondwa", "panjura")}
+    n = {m: place_counts(m) for m in ("riparia", "gondwa", "gondwa_tlc", "panjura")}
     check("counts per map (Potservers regions, landmarks, lookout trees)",
           n["riparia"] == {"poi": 22, "landmark": 63, "lookout_tree": 28}
           and n["gondwa"] == {"poi": 54, "landmark": 63, "lookout_tree": 50}
+          and n["gondwa_tlc"] == {"poi": 22, "landmark": 63, "lookout_tree": 50}
           and n["panjura"].get("poi", 0) >= 70 and not n["panjura"].get("lookout_tree"), str(n))
     check("off: nothing", place_layers("riparia", False, False) == [])
     check("lookouts only", [l.kind.id for l in place_layers("riparia", False, True)] == ["lookout_tree"])

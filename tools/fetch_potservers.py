@@ -21,7 +21,7 @@ from pathlib import Path
 from potoverlay import config as C
 
 BASE = "https://potservers.net/api/v1"
-MAPS = ("riparia", "gondwa", "panjura")
+MAPS = ("riparia", "gondwa", "gondwa_tlc", "panjura")
 RAW = C.DATA_DIR / "potservers"
 HEADERS = {"User-Agent": "pot-quest-overlay/0.1 (personal minimap overlay)"}
 MIN_INTERVAL = 0.6  # seconds between requests (100/min)

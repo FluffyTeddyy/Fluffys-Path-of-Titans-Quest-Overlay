@@ -217,10 +217,10 @@ def build_map(map_name: str) -> int:
     return len(built)
 
 
-def build_all(maps=("riparia", "gondwa", "panjura")) -> None:
+def build_all(maps=("riparia", "gondwa", "gondwa_tlc", "panjura")) -> None:
     for m in maps:
         build_map(m)
 
 
 if __name__ == "__main__":
-    build_all(tuple(sys.argv[1:]) or ("riparia", "gondwa", "panjura"))
+    build_all(tuple(sys.argv[1:]) or ("riparia", "gondwa", "gondwa_tlc", "panjura"))

@@ -16,7 +16,7 @@ import urllib.request
 from potoverlay import config as C
 
 BASE = "https://vulnona.com/game/map/map/{name}/data_1.txt"
-MAPS = {"riparia": "Riparia", "gondwa": "Gondwa", "panjura": "Panjura"}
+MAPS = {"riparia": "Riparia", "gondwa": "Gondwa", "gondwa_tlc": "GondwaTLC", "panjura": "Panjura"}
 HEADERS = {"User-Agent": "pot-quest-overlay/0.1 (personal minimap overlay)"}
 RAW = C.DATA_DIR / "vulnona"
 

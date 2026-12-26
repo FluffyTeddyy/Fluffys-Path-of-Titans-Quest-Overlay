@@ -468,7 +468,7 @@ class TrackerWorker(QThread):
                     self.state_ready.emit(OverlayState(True, True, markers, status, self._legend(colors), zones=zones))
                 else:
                     if maps.searching:
-                        status = f"searching... (trying {maps.searching})"
+                        status = f"searching... (trying {C.map_display_name(maps.searching)})"
                     elif maps.auto and maps.locked:
                         key = cfg.get("refresh_hotkey") or "tray: Refresh"
                         status = f"minimap not found ({key}: check other maps)"
@@ -1086,7 +1086,7 @@ class App:
             self.quests.set_db(db)
         self._save_cfg_key("active_map", name)
         self._build_menu()
-        self.tray.showMessage("PoT Quest Overlay", f"Detected map: {name.title()}",
+        self.tray.showMessage("PoT Quest Overlay", f"Detected map: {C.map_display_name(name)}",
                               QSystemTrayIcon.Information, 3000)
 
     def active_names(self) -> list[str]:
@@ -1408,20 +1408,33 @@ class App:
             self.panel = None
 
 
-def download_maps(outdated: list[str] | None = None) -> bool:
-    """First start (the exe edition has no setup.bat): the map images from Potservers, ~21 MB.
-    `outdated`: only these maps, whose picture is from before a game patch redrew them
-    (C.outdated_maps). If that fails the overlay still starts, with the old picture."""
+def download_maps(outdated: list[str] | None = None, missing: list[str] | None = None) -> bool:
+    """First start (the exe edition has no setup.bat): the map images from Potservers, ~28 MB.
+    `outdated`: maps whose picture is from before a game patch redrew them (C.outdated_maps).
+    `missing`: maps added since the player first installed (C.missing_maps). If updating outdated
+    or missing maps fails, the overlay still starts with the maps it has."""
     from PySide6.QtWidgets import QProgressDialog
 
     from tools import fetch_potservers
-    if outdated:
+    partial = bool(outdated or missing)
+    targets = list(dict.fromkeys([*(outdated or ()), *(missing or ())])) if partial else list(fetch_potservers.MAPS)
+    outdated_set = set(outdated or ())
+    if outdated and missing:
+        names = ", ".join(C.map_display_name(n) for n in targets)
+        log.info("Downloading outdated/new map pictures from Potservers: %s", ", ".join(targets))
+        text = f"Downloading map pictures ({names}) from Potservers…"
+    elif outdated:
+        names = ", ".join(C.map_display_name(n) for n in outdated)
         log.info("Map picture from before the map was redrawn: downloading the new one for %s",
                  ", ".join(outdated))
-        text = f"Downloading the new map picture of {', '.join(n.title() for n in outdated)} from Potservers…"
+        text = f"Downloading the new map picture of {names} from Potservers…"
+    elif missing:
+        names = ", ".join(C.map_display_name(n) for n in missing)
+        log.info("New map not downloaded yet: downloading %s from Potservers", ", ".join(missing))
+        text = f"Downloading {names} from Potservers…"
     else:
         log.info("No map images yet: downloading them from Potservers")
-        text = "Downloading the map images from Potservers (about 21 MB, only this once)…"
+        text = "Downloading the map images from Potservers (about 28 MB, only this once)…"
     dlg = QProgressDialog(text, "", 0, 0)
     dlg.setWindowTitle("PoT Quest Overlay")
     dlg.setCancelButton(None)
@@ -1432,8 +1445,8 @@ def download_maps(outdated: list[str] | None = None) -> bool:
 
     def run():
         try:
-            for name in outdated or fetch_potservers.MAPS:
-                fetch_potservers.fetch_map(name, False, image=bool(outdated))
+            for name in targets:
+                fetch_potservers.fetch_map(name, False, image=name in outdated_set)
         except Exception as e:
             problem.append(str(e))
             log.exception("Couldn't download the map images")
@@ -1443,7 +1456,7 @@ def download_maps(outdated: list[str] | None = None) -> bool:
         QApplication.processEvents()
         t.join(0.05)
     dlg.close()
-    if outdated:
+    if partial:
         return True  # logged already; tried again at the next start
     if problem or not C.list_maps():
         QMessageBox.warning(
@@ -1496,9 +1509,11 @@ def main() -> int:
     cv2.setNumThreads(int(cfg["cpu_threads"]))
     if not C.list_maps() and not download_maps():
         return 2  # explained already: the launcher shows nothing more
+    from tools import fetch_potservers
     outdated = C.outdated_maps()
-    if outdated:
-        download_maps(outdated)
+    missing = C.missing_maps(fetch_potservers.MAPS)
+    if outdated or missing:
+        download_maps(outdated=outdated or None, missing=missing or None)
     # Screen positions are worked out for any resolution (C.apply_layout, in App).
     # --with-game (the "Path of Titans + Overlay" desktop shortcut): open the Alderon launcher,
     # wait for the game without capturing the screen, and quit when the game closes.

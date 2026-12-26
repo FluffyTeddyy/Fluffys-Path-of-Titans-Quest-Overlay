@@ -12,10 +12,10 @@ rem Unused parts of the packages (Qt's QML engine, designer, video codecs...): a
 ".venv\Scripts\python.exe" -m tools.trim_install
 
 set "NEEDMAPS="
-for %%M in (riparia gondwa panjura) do if not exist "data\maps\%%M.webp" set "NEEDMAPS=1"
+for %%M in (riparia gondwa gondwa_tlc panjura) do if not exist "data\maps\%%M.webp" set "NEEDMAPS=1"
 if not defined NEEDMAPS goto :done
 echo.
-echo Downloading map images from Potservers (about 21 MB)...
+echo Downloading map images from Potservers (about 28 MB)...
 ".venv\Scripts\python.exe" -m tools.fetch_potservers --images-only
 if errorlevel 1 goto :mapfail
 

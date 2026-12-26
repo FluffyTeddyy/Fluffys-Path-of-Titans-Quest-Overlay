@@ -692,11 +692,10 @@ class ControlPanel(QWidget):
         pick, pl = section("Or pick one")
         lay.addWidget(pick)
         self.map_buttons: dict[str, QPushButton] = {}
-        row = QHBoxLayout()
-        row.setSpacing(14)
         self.map_group = QButtonGroup(self)
         self.map_group.setExclusive(True)
         maps = C.list_maps()
+        cards: list[QWidget] = []
         for name in maps:
             b = QPushButton()
             b.setObjectName("mapcard")
@@ -716,17 +715,21 @@ class ControlPanel(QWidget):
             if pm is not None:
                 pic.setPixmap(rounded(pm.scaled(200, 200, Qt.KeepAspectRatio, Qt.SmoothTransformation), 8))
             bl.addWidget(pic)
-            t = label(name.title(), "h2")
+            t = label(C.map_display_name(name), "h2")
             t.setAlignment(Qt.AlignCenter)
             t.setAttribute(Qt.WA_TransparentForMouseEvents)
             bl.addWidget(t)
             b.clicked.connect(lambda _=False, n=name: self.pick_map(n))
             self.map_group.addButton(b)
             self.map_buttons[name] = b
-            row.addWidget(b, 1)
-        if not maps:
-            row.addWidget(label("No map images yet: start the overlay again to download them.", "muted"))
-        lay.addLayout(row)
+            cards.append(b)
+        if cards:
+            grid = flow(cards, 2 if len(cards) > 3 else len(cards))
+            grid.setHorizontalSpacing(14)
+            grid.setVerticalSpacing(14)
+            lay.addLayout(grid)
+        else:
+            lay.addWidget(label("No map images yet: start the overlay again to download them.", "muted"))
         lay.addStretch(1)
         return scroll
 
@@ -959,10 +962,11 @@ class ControlPanel(QWidget):
         """How many places the active map has, so an empty layer isn't a mystery."""
         if not map_name:
             return ""
+        label_name = C.map_display_name(map_name)
         n = place_counts(map_name)
         if not any(n.values()):
-            return f"No places for {map_name.title()} yet: they come with the next quest data update."
-        text = (f"On {map_name.title()}: {n.get('poi', 0)} points of interest, {n.get('landmark', 0)} landmarks "
+            return f"No places for {label_name} yet: they come with the next quest data update."
+        text = (f"On {label_name}: {n.get('poi', 0)} points of interest, {n.get('landmark', 0)} landmarks "
                 f"and {n.get('lookout_tree', 0)} lookouts.")
         if not n.get("lookout_tree"):
             text += " Potservers lists no lookouts on this map yet."
@@ -972,7 +976,7 @@ class ControlPanel(QWidget):
         """Status, active quests and quest data: things that change while you play."""
         app = self.app
         state = app.overlay.state
-        mapname = (app.cfg.get("active_map") or "").title()
+        mapname = C.map_display_name(app.cfg.get("active_map") or "")
         f8, f9 = self._keys()
         if app.waiting_for_game:
             color, title, text = WARN, "Waiting for Path of Titans", "Click Play in the launcher: tracking starts by itself."

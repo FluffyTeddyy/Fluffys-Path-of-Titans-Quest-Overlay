@@ -86,6 +86,9 @@ def main() -> int:
               and C.outdated_maps() == [], str(calls))
     finally:
         C.OUTDATED_MAPS = real_outdated
+    check("newly added map missing on disk is noticed",
+          C.missing_maps(("riparia", "gondwa_tlc")) == ["gondwa_tlc"],
+          str(C.missing_maps(("riparia", "gondwa_tlc"))))
     (tmp / "maps" / "riparia.webp").write_bytes(b"old image")
 
     # Interrupt the quest download half way, then run again.

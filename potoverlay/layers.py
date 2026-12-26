@@ -49,7 +49,8 @@ FOOD_GROUPS = [
     FoodGroup("Fruits & berries", "#ff6fd0", "dot", (
         ("berry", "Berries"), ("melon", "Melon"), ("lychee", "Lychee"), ("banana", "Banana"))),
     FoodGroup("Nuts & seeds", "#c8a15a", "dot", (
-        ("acorn", "Acorns"), ("pinecone", "Pinecones"), ("tigernut", "Tiger nuts"), ("nypa_seed", "Nypa seeds"),
+        ("acorn", "Acorns"), ("pinecone", "Pinecones"), ("edible_pinecones", "Edible pinecones"),
+        ("tigernut", "Tiger nuts"), ("nypa_seed", "Nypa seeds"),
         ("monkey_puzzle_cone", "Monkey puzzle cones"))),
     FoodGroup("Mushrooms", "#f2f2f2", "mushroom", (
         ("milkcap", "Milk cap"), ("button", "Button mushroom"), ("chanterelle", "Chanterelle"),
@@ -106,10 +107,11 @@ def hoard_kinds(markers: list[dict], items) -> list[str]:
     out: list[str] = []
     for item in items:
         w = _words(item)
-        w = _HOARD_ALIASES.get(w, w)
         if len(w) < 3:
             continue
         score, kind = max(((fuzz.ratio(w, c), k) for c, k in cands), default=(0.0, ""))
+        if score < 85 and w in _HOARD_ALIASES:
+            score, kind = max(((fuzz.ratio(_HOARD_ALIASES[w], c), k) for c, k in cands), default=(0.0, ""))
         if score >= 85 and kind not in out:
             out.append(kind)
     return out

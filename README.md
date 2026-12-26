@@ -13,7 +13,7 @@
 <p align="center">
   <a href="https://github.com/FluffyTeddyy/Fluffys-Path-of-Titans-Quest-Overlay/releases/latest"><img alt="Download the latest version" src="https://img.shields.io/github/v/release/FluffyTeddyy/Fluffys-Path-of-Titans-Quest-Overlay?label=download&style=for-the-badge&color=d9b978"></a>
   <img alt="Windows 10 and 11" src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4?style=for-the-badge">
-  <img alt="Maps: Riparia, Gondwa, Panjura" src="https://img.shields.io/badge/maps-Riparia%20%7C%20Gondwa%20%7C%20Panjura-4f8a5b?style=for-the-badge">
+  <img alt="Maps: Riparia, Gondwa, Gondwa TLC, Panjura" src="https://img.shields.io/badge/maps-Riparia%20%7C%20Gondwa%20%7C%20Gondwa%20TLC%20%7C%20Panjura-4f8a5b?style=for-the-badge">
 </p>
 
 <p align="center">
@@ -67,7 +67,7 @@ Every spawn of the seven nest materials (bones, branches, kelp, mud, reeds, rock
 
 ### Points of interest and lookouts
 
-On the control panel's **Places** page: **Points of interest** puts a gold star with its name on every named area of the map (Riparia, Gondwa and Panjura, including Panjura's waystones and havens), and a smaller star with its name on each landmark you can discover inside them. **Lookouts** puts an eye on every lookout tree you can climb (Gondwa and Riparia; none are listed for Panjura yet). Both show on the minimap and the in-game map.
+On the control panel's **Places** page: **Points of interest** puts a gold star with its name on every named area of the map (Riparia, Gondwa, Gondwa TLC and Panjura, including Panjura's waystones and havens), and a smaller star with its name on each landmark you can discover inside them. **Lookouts** puts an eye on every lookout tree you can climb (Gondwa, Gondwa TLC and Riparia; none are listed for Panjura yet). Both show on the minimap and the in-game map.
 
 ### One control panel
 
@@ -80,7 +80,7 @@ Click the overlay's icon in the system tray for the control panel: what it's doi
 
 ### Maps, updates and other options
 
-- **All three official maps**: Riparia, Gondwa and Panjura, detected automatically.
+- **All four official maps**: Riparia, Gondwa, Gondwa TLC and Panjura, detected automatically.
 - **Any resolution** (1080p, 1200p, 1440p, 4K) and the game's HUD Scale setting, no calibration needed.
 - **Hide underwater items** if your dinosaur can't dive.
 - **Fish buffs**: a reminder of what the fish you're after does.
@@ -91,7 +91,7 @@ Click the overlay's icon in the system tray for the control panel: what it's doi
 ## Install in 2 minutes
 
 1. Download **`PoT-Quest-Overlay-<version>-Windows.zip`** from the [latest release](https://github.com/FluffyTeddyy/Fluffys-Path-of-Titans-Quest-Overlay/releases/latest) (the other files there are for updates and the Python edition) and unzip it somewhere **outside** Documents and Desktop, e.g. `C:\Games\pot-quest-overlay` (Windows' ransomware protection can block it there).
-2. Open the `pot-quest-overlay` folder and double-click **`PoTQuestOverlay.exe`**. Nothing to install: the first start downloads the map images (about 21 MB, once), then the control panel opens. Keep the `_internal` folder next to the exe; the overlay needs it.
+2. Open the `pot-quest-overlay` folder and double-click **`PoTQuestOverlay.exe`**. Nothing to install: the first start downloads the map images (about 28 MB, once), then the control panel opens. Keep the `_internal` folder next to the exe; the overlay needs it.
 3. In Path of Titans, use **Windowed Fullscreen** (borderless). Play.
 
 Windows shows *"Windows protected your PC"* the first time, as it does for any new app that isn't signed: click **More info → Run anyway** (see the [FAQ](#faq)).
@@ -139,7 +139,7 @@ Windows 10 and 11 only: it uses the text recognition built into Windows.
 <details>
 <summary><b>Does it work with modded maps or community maps?</b></summary>
 
-It works on Riparia, Gondwa and Panjura, the maps with spawn and quest data on Potservers.
+It works on Riparia, Gondwa, Gondwa TLC and Panjura, the maps with spawn and quest data on Potservers.
 </details>
 
 <details>

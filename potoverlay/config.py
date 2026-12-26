@@ -30,6 +30,21 @@ def app_version(root: Path = ROOT) -> str:
 
 MAP_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
 
+# Human-readable map names where plain .title() isn't right (e.g. "gondwa_tlc" -> "Gondwa TLC").
+MAP_DISPLAY_NAMES = {
+    "riparia": "Riparia",
+    "gondwa": "Gondwa",
+    "gondwa_tlc": "Gondwa TLC",
+    "panjura": "Panjura",
+}
+
+
+def map_display_name(name: str) -> str:
+    """Display name for a map slug ("gondwa_tlc" -> "Gondwa TLC", "riparia" -> "Riparia")."""
+    if not name:
+        return ""
+    return MAP_DISPLAY_NAMES.get(name, name.replace("_", " ").title())
+
 DEFAULTS: dict = {
     # mss monitor number: 1 = primary monitor, 2 = second monitor, ...
     "monitor": 1,
@@ -384,6 +399,11 @@ def outdated_maps() -> list[str]:
         except OSError:
             pass
     return out
+
+
+def missing_maps(expected) -> list[str]:
+    """Maps in `expected` that don't have a downloaded picture in data/maps yet."""
+    return [name for name in expected if map_image_path(name, game=False) is None]
 
 
 def quest_file(map_name: str) -> Path:

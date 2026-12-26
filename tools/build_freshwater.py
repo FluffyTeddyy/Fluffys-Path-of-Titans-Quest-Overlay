@@ -32,7 +32,7 @@ from potoverlay import spawnfix
 from potoverlay.locator import imread_any
 
 RAW = C.DATA_DIR / "vulnona"
-MAPS = ("riparia", "gondwa", "panjura")
+MAPS = ("riparia", "gondwa", "gondwa_tlc", "panjura")
 NUM = re.compile(r"^(-?[\d.]+),(-?[\d.]+)(?:,(.*))?$")
 
 

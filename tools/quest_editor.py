@@ -71,8 +71,9 @@ class Editor(QMainWindow):
         self.view.right_clicked.connect(self.remove_point)
 
         self.map_box = QComboBox()
-        self.map_box.addItems(C.list_maps())
-        self.map_box.currentTextChanged.connect(self.load_map)
+        for m in C.list_maps():
+            self.map_box.addItem(C.map_display_name(m), m)
+        self.map_box.currentIndexChanged.connect(lambda _: self.load_map(self.map_box.currentData() or ""))
         self.list = QListWidget()
         self.list.currentRowChanged.connect(lambda _: self.redraw())
         self.info = QLabel()
@@ -103,7 +104,7 @@ class Editor(QMainWindow):
         QShortcut(QKeySequence.Save, self, self.save)
 
         if self.map_box.count():
-            self.load_map(self.map_box.currentText())
+            self.load_map(self.map_box.currentData() or "")
         else:
             QMessageBox.information(self, "Quest editor", f"No map images found in\n{C.MAPS_DIR}")
 
