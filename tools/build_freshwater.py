@@ -125,6 +125,45 @@ POND_R = 7          # px (~9 m): a pond too small or shaded to see on the map im
 SEA_CLEAR = 25      # px: a pond VulnonaMAP marks this close to the sea is left out (it may be the sea)
 POND_WORDS = re.compile(r"\b(pond|ponds|puddle|pool|spring|springs)\b", re.I)
 
+# Used when VulnonaMAP has no water entries for a map yet (e.g. a brand-new map):
+# ocean spawns at sea level mark saltwater bays that shallow reefs cut off from the open ocean,
+# while aquatic spawns clearly above sea level mark elevated freshwater lakes and ponds.
+_SALT_SPAWNS = {"coral", "bleached_coral", "starfish", "glow_starfish", "krill", "jellyfish",
+                "barnacles", "shark_egg", "shark_jaw", "abyssal_clay", "spined_conch",
+                "periwinkle", "limpets", "cuttlefish", "pearlescent_shells", "color_shells",
+                "aquatic_ammonites", "sand_dollars"}
+_AQUATIC_SPAWNS = {"fish_spawn", "diseased_fish", "algae", "water_lily", "lake_weed",
+                   "kelp", "reeds", "frog_eggs", "crayfish_molts"}
+
+
+def _elevation_guides(markers: list[dict], map_name: str, size: int) -> tuple[np.ndarray, np.ndarray]:
+    """(sea-level salt mask, above-sea-level aquatic mask) from Potservers spawn heights.
+    Sea level is the median height of ocean-surface spawns (jellyfish/starfish/kelp/cuttlefish)."""
+    surf_z = [w[2] / 100.0 for m in markers if m.get("id") in ("jellyfish", "cuttlefish", "kelp", "starfish")
+              for w in (m.get("world_points") or []) if len(w) >= 3]
+    if not surf_z:
+        return np.zeros((size, size), np.uint8), np.zeros((size, size), np.uint8)
+    sea_z = float(np.median(surf_z))
+    salt_mask = np.zeros((size, size), np.uint8)
+    elev_mask = np.zeros((size, size), np.uint8)
+    u = size / spawnfix.IMAGE_SIZE
+    r = int(round(28 * u))
+    for m in markers:
+        mid = m.get("id")
+        pts, wpts = m.get("points") or [], m.get("world_points") or []
+        if not pts or len(pts) != len(wpts):
+            continue
+        px = np.clip((spawnfix.to_image(map_name, pts) * u).round().astype(int), 0, size - 1)
+        if mid in _SALT_SPAWNS:
+            for (x, y), w in zip(px, wpts):
+                if len(w) >= 3 and w[2] / 100.0 <= sea_z + 1.5:
+                    cv2.circle(salt_mask, (int(x), int(y)), r, 1, -1)
+        if mid in _AQUATIC_SPAWNS:
+            for (x, y), w in zip(px, wpts):
+                if len(w) >= 3 and w[2] / 100.0 > sea_z + 2.0:
+                    cv2.circle(elev_mask, (int(x), int(y)), r, 1, -1)
+    return salt_mask, elev_mask
+
 # Water checked in game (map image pixels: where the player stood drinking, found from the
 # minimap of a screenshot). Kept even where the map image shows no water.
 CONFIRMED = {
@@ -259,9 +298,11 @@ def build(map_name: str) -> tuple[dict, dict]:
 
     shapes, rivers, names = guides(recs, to_px, size)
     names_only = not shapes.any() and not rivers.any()
+    no_guide = names_only and not names
 
     markers = json.loads((C.DATA_DIR / "potservers" / f"map_{map_name}.json").read_text(encoding="utf-8"))
-    score, loose = F.water_score(img, markers["data"].get("markers", []), map_name)
+    mlist = markers["data"].get("markers", [])
+    score, loose = F.water_score(img, mlist, map_name)
     # Water: water-ish areas that are clearly water somewhere, or where VulnonaMAP has water.
     wet = cv2.morphologyEx((score > loose).astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
     n, lab, _, _ = cv2.connectedComponentsWithStats(wet, connectivity=8)
@@ -272,21 +313,30 @@ def build(map_name: str) -> tuple[dict, dict]:
     water = keep[lab].astype(np.uint8)
     del lab, wet, score
 
-    sea = cv2.dilate(F.ocean(water, rivers), np.ones((5, 5), np.uint8))
+    sea = cv2.dilate(F.ocean(water, rivers, bridge=15 if no_guide else 9), np.ones((5, 5), np.uint8))
     inland = water & (1 - sea)
     if rivers.any():  # close small gaps along rivers (bridges, trees), never into the sea
         near_river = cv2.dilate(rivers, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)))
         k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (RIVER_GAP, RIVER_GAP))
         inland |= cv2.morphologyEx(inland, cv2.MORPH_CLOSE, k) & near_river & (1 - sea)
 
-    # Which inland water counts: next to VulnonaMAP's water or a water name; or big (names-only maps)
-    support = cv2.dilate(shapes | rivers, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * SUPPORT + 1,) * 2))
-    for x, y in names.values():
-        cv2.circle(support, (int(round(x)), int(round(y))), NAME_REACH, 1, -1)
+    # Which inland water counts: next to VulnonaMAP's water or a water name; or big (names-only maps).
+    # When VulnonaMAP has no water entries at all for a map yet, use spawn heights: keep elevated
+    # inland lakes/ponds and drop sea-level coastal bays that contain ocean spawns.
     n, lab, st, cen = cv2.connectedComponentsWithStats(inland, connectivity=8)
-    supported = np.bincount(lab.ravel(), support.ravel(), n) > 0
     area = st[:, cv2.CC_STAT_AREA]
-    keep = (area >= 24) & (supported | (names_only & (area >= BIG)))
+    if no_guide:
+        salt_mask, elev_mask = _elevation_guides(mlist, map_name, size)
+        has_salt = np.bincount(lab.ravel(), salt_mask.ravel(), n) > 0
+        supported = (np.bincount(lab.ravel(), elev_mask.ravel(), n) > 0) & (~has_salt)
+        keep = (area >= 24) & supported
+        del salt_mask, elev_mask
+    else:
+        support = cv2.dilate(shapes | rivers, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * SUPPORT + 1,) * 2))
+        for x, y in names.values():
+            cv2.circle(support, (int(round(x)), int(round(y))), NAME_REACH, 1, -1)
+        supported = np.bincount(lab.ravel(), support.ravel(), n) > 0
+        keep = (area >= 24) & (supported | (names_only & (area >= BIG)))
     keep[0] = False
     fresh = keep[lab].astype(np.uint8)
     del lab

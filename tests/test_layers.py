@@ -349,8 +349,10 @@ def test_fresh_water() -> None:
     check("gondwa: the open sea is not fresh", not any(inside(gondwa, x, y) for x, y in
                                                        ((200, 200), (3900, 2000), (2000, 3950), (300, 3000))))
     gtlc = F.load("gondwa_tlc")
-    check("gondwa_tlc: the open sea is not fresh", not any(inside(gtlc, x, y) for x, y in
-                                                           ((200, 200), (3900, 2000), (2000, 3950), (300, 3000))))
+    check("gondwa_tlc: the open sea and saltwater bays are not fresh", not any(inside(gtlc, x, y) for x, y in
+          ((200, 200), (3900, 2000), (2000, 3950), (300, 3000), (2832, 951), (1314, 460))))
+    check("gondwa_tlc: Triad Falls and Red Island lakes are fresh",
+          inside(gtlc, 609, 2018) and inside(gtlc, 1681, 3723))
     rip = F.load("riparia")
     # Ponds by Black Fern Hills (seen on the map image), and a grey cliff edge next to them.
     check("riparia: Black Fern Hills ponds are fresh",
