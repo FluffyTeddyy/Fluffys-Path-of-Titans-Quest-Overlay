@@ -1,0 +1,198 @@
+"""Party position sharing: share your live map position with friends using a short room code.
+
+Uses a lightweight HTTPS relay (Cloudflare Worker + Durable Object, see relay/) with Python's
+built-in urllib — no extra packages required. Each sync POST sends your own position and returns
+the room's active members in one round trip.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import math
+import secrets
+import threading
+import time
+import urllib.error
+import urllib.request
+from dataclasses import dataclass
+
+from PySide6.QtCore import QThread, Signal
+
+log = logging.getLogger("potoverlay.party")
+
+# Default public relay URL (deployed from relay/); can be overridden with "party_relay_url" in config.json.
+DEFAULT_RELAY_URL = "https://pot-quest-overlay-party.fluffyteddy.workers.dev"
+
+# Short, easy-to-read dinosaur prefixes for generated room codes (e.g. "REX-4821").
+CODE_WORDS = (
+    "REX", "SPINO", "SARCO", "ALLO", "CERATO", "STEGO", "PACHY", "DEINO",
+    "STRUTHI", "HATZ", "THAL", "MEGA", "IGGY", "MIRA", "TITAN", "RHAMPH",
+)
+
+PARTY_COLORS = (
+    "#3fd2ff", "#ff6bd6", "#7cff6b", "#ff9f40",
+    "#c77dff", "#ff5f5f", "#5fffd7", "#ffe85f",
+)
+
+MOVE_INTERVAL_S = 1.2   # sync cadence while your dinosaur is moving
+STILL_INTERVAL_S = 3.0  # sync cadence while standing still or in menus
+MEMBER_STALE_S = 15.0   # drop a member locally if no fresh ping within this window
+
+
+@dataclass
+class PartyMember:
+    id: str
+    name: str
+    map: str
+    x: float | None
+    y: float | None
+    color: str
+    seen_mono: float = 0.0  # local monotonic timestamp when last seen
+
+
+def make_room_code() -> str:
+    """Generate an easy-to-share room code like 'REX-4821'."""
+    word = secrets.choice(CODE_WORDS)
+    num = secrets.randbelow(9000) + 1000
+    return f"{word}-{num}"
+
+
+def normalize_code(code: str) -> str:
+    return "".join(ch for ch in (code or "").strip().upper() if ch.isalnum() or ch == "-")
+
+
+def room_id(code: str) -> str:
+    """Hash a human room code into a 32-char hex room ID so the raw code never appears in URLs."""
+    norm = normalize_code(code).replace("-", "")
+    if len(norm) < 4:
+        return ""
+    return hashlib.sha256(f"pot-overlay-party-v1:{norm}".encode("utf-8")).hexdigest()[:32]
+
+
+def pick_color(client_id: str) -> str:
+    idx = int(hashlib.sha256(client_id.encode("utf-8")).hexdigest()[:8], 16) % len(PARTY_COLORS)
+    return PARTY_COLORS[idx]
+
+
+def post_json(url: str, payload: dict, timeout: float = 5.0) -> dict:
+    data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        url, data=data, method="POST",
+        headers={"Content-Type": "application/json", "User-Agent": "PoT-Quest-Overlay"},
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+class PartyWorker(QThread):
+    """Background sync loop for one joined party room."""
+
+    members_changed = Signal(object)  # list[PartyMember] (other players in the room)
+    status_changed = Signal(str)      # human-readable connection status for the control panel
+
+    def __init__(self, relay_url: str, code: str, name: str, get_position):
+        super().__init__()
+        self.relay_url = (relay_url or "").strip().rstrip("/")
+        self.code = normalize_code(code)
+        self.rid = room_id(self.code)
+        self.name = (name or "").strip()[:24] or "Player"
+        self.client_id = secrets.token_hex(8)
+        self.color = pick_color(self.client_id)
+        self._get_position = get_position
+        self._stop = threading.Event()
+        self._lock = threading.Lock()
+        self._last_sent_pos: tuple[str, float, float] | None = None
+
+    def set_name(self, name: str) -> None:
+        with self._lock:
+            self.name = (name or "").strip()[:24] or "Player"
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def _endpoint(self) -> str:
+        return f"{self.relay_url}/room/{self.rid}"
+
+    def run(self) -> None:
+        if not self.relay_url or not self.rid:
+            self.status_changed.emit("Party relay is not configured.")
+            return
+        self.status_changed.emit(f"Connecting to {self.code}...")
+        errors = 0
+        while not self._stop.is_set():
+            t0 = time.perf_counter()
+            pos = self._get_position()
+            map_name = ""
+            x = y = None
+            moved = False
+            if pos is not None and time.monotonic() - float(pos.get("time", 0.0)) < 5.0:
+                map_name = str(pos.get("map") or "")
+                pt = pos.get("player")
+                if pt is not None and len(pt) >= 2:
+                    x, y = float(pt[0]), float(pt[1])
+                    prev = self._last_sent_pos
+                    if prev is None or prev[0] != map_name or math.hypot(x - prev[1], y - prev[2]) >= 8.0:
+                        moved = True
+                    self._last_sent_pos = (map_name, x, y)
+            with self._lock:
+                my_name = self.name
+            payload = {
+                "id": self.client_id,
+                "name": my_name,
+                "map": map_name,
+                "x": x,
+                "y": y,
+                "color": self.color,
+            }
+            try:
+                res = post_json(self._endpoint(), payload, timeout=5.0)
+                errors = 0
+                now_m = time.monotonic()
+                others: list[PartyMember] = []
+                for m in res.get("members") or []:
+                    mid = str(m.get("id") or "")
+                    if not mid or mid == self.client_id:
+                        continue
+                    age_s = float(m.get("age_ms") or 0) / 1000.0
+                    if age_s > MEMBER_STALE_S:
+                        continue
+                    mx, my = m.get("x"), m.get("y")
+                    others.append(PartyMember(
+                        id=mid,
+                        name=str(m.get("name") or "Player")[:24],
+                        map=str(m.get("map") or ""),
+                        x=float(mx) if mx is not None else None,
+                        y=float(my) if my is not None else None,
+                        color=str(m.get("color") or "#3fd2ff"),
+                        seen_mono=now_m - age_s,
+                    ))
+                self.members_changed.emit(others)
+                total = len(others) + 1
+                if others:
+                    names = ", ".join(m.name for m in others[:4])
+                    extra = f" +{len(others) - 4}" if len(others) > 4 else ""
+                    self.status_changed.emit(f"Connected ({total} in room): {names}{extra}")
+                else:
+                    self.status_changed.emit(f"Room {self.code} ready — waiting for friends to join")
+            except (urllib.error.URLError, TimeoutError, ValueError, OSError) as e:
+                errors += 1
+                if errors == 1:
+                    log.warning("Party sync failed: %s", e)
+                if errors >= 3:
+                    self.members_changed.emit([])
+                self.status_changed.emit(f"Reconnecting... ({e})")
+
+            wait_s = MOVE_INTERVAL_S if moved else STILL_INTERVAL_S
+            if errors:
+                wait_s = min(10.0, 2.0 * errors)
+            rem = wait_s - (time.perf_counter() - t0)
+            if rem > 0:
+                self._stop.wait(rem)
+
+        # Best-effort clean leave so friends see us disappear right away.
+        try:
+            post_json(self._endpoint(), {"id": self.client_id, "leave": True}, timeout=1.5)
+        except Exception:
+            pass
+        self.members_changed.emit([])

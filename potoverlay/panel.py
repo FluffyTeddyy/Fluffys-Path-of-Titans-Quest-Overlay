@@ -12,8 +12,8 @@ import cv2
 from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QIcon, QImage, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (QAbstractButton, QApplication, QButtonGroup, QFrame, QGridLayout, QHBoxLayout,
-                               QLabel, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QStackedWidget,
-                               QVBoxLayout, QWidget)
+                               QLabel, QLineEdit, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy,
+                               QStackedWidget, QVBoxLayout, QWidget)
 
 from . import applog
 from . import config as C
@@ -99,6 +99,9 @@ QAbstractScrollArea::corner {{ background: transparent; }}
 QPlainTextEdit#log {{ background: #0d0f12; border: 1px solid {LINE}; border-radius: 8px; padding: 8px;
                       font-family: Consolas, "Cascadia Mono", monospace; font-size: 9pt; color: #c9cdd3;
                       selection-background-color: #4a4230; }}
+QLineEdit {{ background: #0d0f12; border: 1px solid {LINE}; border-radius: 8px; padding: 6px 10px;
+             color: {TEXT}; selection-background-color: #4a4230; }}
+QLineEdit:focus {{ border-color: {ACCENT}; }}
 QToolTip {{ background: #23272e; color: {TEXT}; border: 1px solid #3a3f49; padding: 4px; }}
 QPushButton:focus, QPushButton#nav:focus, QPushButton#chip:focus, QPushButton#seg:focus,
 QPushButton#mapcard:focus {{ border: 1px solid {ACCENT}; }}
@@ -372,7 +375,7 @@ class _LogBridge(QObject):
 
 # ---------- the window ----------
 class ControlPanel(QWidget):
-    PAGES = ["Home", "Quests", "Food & water", "Places", "Fish buffs", "Map", "Settings", "Log", "About"]
+    PAGES = ["Home", "Quests", "Food & water", "Places", "Fish buffs", "Map", "Party", "Settings", "Log", "About"]
 
     def __init__(self, app):
         super().__init__(None, Qt.Window)
@@ -386,6 +389,7 @@ class ControlPanel(QWidget):
         self.setMinimumSize(800, 560)
         self._data_date = ("", 0.0)
         self._quest_key = None
+        self._party_key = None
 
         root = QHBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -393,8 +397,8 @@ class ControlPanel(QWidget):
         root.addWidget(self._sidebar())
         self.stack = QStackedWidget()
         root.addWidget(self.stack, 1)
-        for build in (self._home, self._quests, self._food, self._places, self._buffs, self._maps, self._settings, self._log,
-                      self._about):
+        for build in (self._home, self._quests, self._food, self._places, self._buffs, self._maps, self._party,
+                      self._settings, self._log, self._about):
             self.stack.addWidget(build())
         self.nav_buttons[0].setChecked(True)
         for b in self.findChildren(QPushButton):
@@ -736,6 +740,69 @@ class ControlPanel(QWidget):
     def pick_map(self, name: str) -> None:
         self.app.set_map(name)  # the panel syncs when the tray menu is rebuilt
 
+    def _party(self) -> QWidget:
+        scroll, lay = page("Party", "Share your live map position with friends using a short room code. "
+                           "Friends on the same map show on your minimap and in-game map.")
+        c, cl = section("Room")
+        name_row = QHBoxLayout()
+        name_row.setSpacing(10)
+        name_row.addWidget(label("Your name", "small"))
+        self.party_name_edit = QLineEdit()
+        self.party_name_edit.setPlaceholderText("Player")
+        self.party_name_edit.setMaxLength(24)
+        self.party_name_edit.editingFinished.connect(lambda: self.app.set_party_name(self.party_name_edit.text()))
+        name_row.addWidget(self.party_name_edit, 1)
+        cl.addLayout(name_row)
+
+        code_row = QHBoxLayout()
+        code_row.setSpacing(8)
+        code_row.addWidget(label("Room code", "small"))
+        self.party_code_edit = QLineEdit()
+        self.party_code_edit.setPlaceholderText("e.g. REX-4821")
+        self.party_code_edit.setMaxLength(24)
+        self.party_code_edit.returnPressed.connect(self._join_party_clicked)
+        code_row.addWidget(self.party_code_edit, 1)
+        self.party_join_btn = QPushButton("Join")
+        self.party_join_btn.setObjectName("primary")
+        self.party_join_btn.clicked.connect(self._join_party_clicked)
+        self.party_create_btn = QPushButton("Create room")
+        self.party_create_btn.clicked.connect(self._create_party_clicked)
+        self.party_copy_btn = QPushButton("Copy code")
+        self.party_copy_btn.clicked.connect(self._copy_party_code)
+        self.party_leave_btn = QPushButton("Leave")
+        self.party_leave_btn.clicked.connect(self.app.leave_party)
+        for b in (self.party_join_btn, self.party_create_btn, self.party_copy_btn, self.party_leave_btn):
+            b.setCursor(Qt.PointingHandCursor)
+            code_row.addWidget(b)
+        cl.addLayout(code_row)
+
+        self.party_status_lbl = label("Not in a party", "small", wrap=True)
+        cl.addWidget(self.party_status_lbl)
+        lay.addWidget(c)
+
+        m, ml = section("Friends in room", "Only players on the same map are drawn on your overlay.")
+        self.party_list = QVBoxLayout()
+        self.party_list.setSpacing(6)
+        ml.addLayout(self.party_list)
+        lay.addWidget(m)
+        lay.addStretch(1)
+        return scroll
+
+    def _create_party_clicked(self) -> None:
+        code = self.app.create_party(self.party_name_edit.text())
+        self.party_code_edit.setText(code)
+        QApplication.clipboard().setText(code)
+        self.party_status_lbl.setText(f"Room {code} created (code copied to clipboard)")
+
+    def _join_party_clicked(self) -> None:
+        self.app.join_party(self.party_code_edit.text(), self.party_name_edit.text())
+
+    def _copy_party_code(self) -> None:
+        code = self.app.party_code or self.party_code_edit.text().strip()
+        if code:
+            QApplication.clipboard().setText(code)
+            self.party_status_lbl.setText(f"Copied {code} to clipboard")
+
     def _settings(self) -> QWidget:
         f8, f9 = self._keys()
         scroll, lay = page("Settings", "")
@@ -985,6 +1052,14 @@ class ControlPanel(QWidget):
         for name, b in self.map_buttons.items():
             b.setChecked(name == cfg.get("active_map"))
 
+        if not self.party_name_edit.hasFocus():
+            self.party_name_edit.setText(str(cfg.get("party_name") or ""))
+        in_party = bool(app.party_code)
+        if in_party and not self.party_code_edit.hasFocus():
+            self.party_code_edit.setText(app.party_code)
+        self.party_copy_btn.setEnabled(in_party)
+        self.party_leave_btn.setEnabled(in_party)
+
         current = C.speed_preset_name(cfg)
         self.speed_group.setExclusive(False)
         for name, b in self.speed_buttons.items():
@@ -1057,6 +1132,28 @@ class ControlPanel(QWidget):
                 rl.addWidget(ic)
                 rl.addWidget(label(n), 1)
                 self.quest_list.addWidget(row)
+
+        self.party_status_lbl.setText(app.party_status)
+        pkey = tuple((m.id, m.name, m.map, m.color, m.x is not None) for m in app.party_members)
+        if pkey != self._party_key:
+            self._party_key = pkey
+            clear(self.party_list)
+            if not app.party_members:
+                msg = ("Waiting for friends to join with your room code." if app.party_code
+                       else "Create a room or enter a friend's room code above.")
+                self.party_list.addWidget(label(msg, "muted", wrap=True))
+            for m in app.party_members:
+                row = QWidget()
+                rl = QHBoxLayout(row)
+                rl.setContentsMargins(0, 0, 0, 0)
+                rl.setSpacing(10)
+                ic = QLabel()
+                ic.setPixmap(marker_icon("player", m.color, 18))
+                rl.addWidget(ic)
+                where = C.map_display_name(m.map) if m.map else "in menu / loading"
+                rl.addWidget(label(m.name), 1)
+                rl.addWidget(label(where, "small"))
+                self.party_list.addWidget(row)
 
         new = app.data_update
         if app._update_proc is not None:

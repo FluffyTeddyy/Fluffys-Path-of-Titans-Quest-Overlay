@@ -146,6 +146,12 @@ DEFAULTS: dict = {
     # and the buff values: potoverlay/fishbuffs.py, or data/fish_buffs.json once you edit them.
     "fish_buffs": [],
 
+    # --- Party position sharing ---
+    # Your display name when sharing positions with friends in a party room.
+    "party_name": "",
+    # Custom relay URL (empty = use the built-in Cloudflare Worker relay).
+    "party_relay_url": "",
+
     # --- Overlay look ---
     "marker_radius": 6,
     "show_labels": False,

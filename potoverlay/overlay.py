@@ -104,6 +104,13 @@ def _draw_marker_shape(p: QPainter, x: float, y: float, style: str, ring: bool, 
             p.setPen(Qt.NoPen)
             p.setBrush(QColor(20, 30, 30, alpha))
             p.drawEllipse(QPointF(x, y), s * 0.36, s * 0.36)
+        elif style == "player":  # party member: bold white ring + coloured fill, unmistakable
+            p.setPen(QPen(QColor(0, 0, 0, min(230, alpha)), 2.5))
+            p.setBrush(QColor(255, 255, 255, alpha))
+            p.drawEllipse(QPointF(x, y), r * 1.15, r * 1.15)
+            p.setPen(Qt.NoPen)
+            p.setBrush(col)
+            p.drawEllipse(QPointF(x, y), r * 0.75, r * 0.75)
         else:  # "dot"
             p.drawEllipse(QPointF(x, y), s * 0.7, s * 0.7)
         return
@@ -120,7 +127,7 @@ def draw_marker(p: QPainter, x: float, y: float, m: Marker, r: float, default_co
                 alpha: int = 255) -> None:
     col = QColor(m.color) if QColor.isValidColorName(m.color) else QColor(default_color)
     col.setAlpha(alpha)
-    if m.style or m.inside:
+    if m.inside:
         key = (m.style, bool(m.ring and not m.style), round(r, 2), col.rgba())
         hit = _MARKER_CACHE.get(key)
         if hit is None:
@@ -151,19 +158,20 @@ def draw_marker(p: QPainter, x: float, y: float, m: Marker, r: float, default_co
     p.drawPolygon(QPolygonF([tip, left, right]))
 
 
-NAMED_STYLES = ("star", "smallstar")  # places whose name is written next to them
+NAMED_STYLES = ("star", "smallstar", "player")  # places & party members whose name is written next to them
 
 
 def draw_names(p: QPainter, markers: list, dx: float, dy: float, r: float) -> list[str]:
-    """Names of the points of interest and landmarks, right of their star. A name that would
-    overlap one already written is left out (zoomed out, they crowd together); points of interest
-    go first, so a landmark's name gives way to its area's. Returns the names written."""
+    """Names of party members, points of interest and landmarks, right of their icon. A name that
+    would overlap one already written is left out (zoomed out, they crowd together); party members
+    go first, then points of interest, then landmarks. Returns the names written."""
     fm = p.fontMetrics()
     taken: list[QRectF] = []
     written: list[str] = []
-    named = [m for m in markers if m.style in NAMED_STYLES and m.label]
+    named = [m for m in markers if m.style in NAMED_STYLES and m.inside and m.label]
     right_edge = p.device().width() - 2 if p.device() else 1e9
-    for m in sorted(named, key=lambda m: m.style != "star"):
+    order = {"player": 0, "star": 1, "smallstar": 2}
+    for m in sorted(named, key=lambda m: order.get(m.style, 3)):
         tw = fm.horizontalAdvance(m.label)
         x = m.x + dx + r * 1.2 + 3
         if x + tw > right_edge:  # no room on the right (screen or window edge): left of the star
@@ -310,9 +318,9 @@ class Overlay(_ClickThroughWindow):
                 clip.addRect(QRectF(self.ox, self.oy, self.mm_w, self.mm_h))
             draw_zones(p, st.zones, self.ox, self.oy, clip)
 
-        # Always-on layers (fish...) underneath, a bit smaller, so quest markers stay on top.
+        # Always-on layers (fish...) underneath, a bit smaller, so quest & party markers stay on top.
         for m in st.markers:
-            if m.style:
+            if m.style and m.style != "player":
                 draw_marker(p, m.x + self.ox, m.y + self.oy, m, r * 0.9, self.cfg["default_marker_color"],
                             False, alpha=225)
         draw_names(p, st.markers, self.ox, self.oy, r * 0.9)
@@ -320,6 +328,10 @@ class Overlay(_ClickThroughWindow):
             if not m.style:
                 draw_marker(p, m.x + self.ox, m.y + self.oy, m, r, self.cfg["default_marker_color"],
                             self.cfg["show_labels"])
+        for m in st.markers:
+            if m.style == "player":
+                draw_marker(p, m.x + self.ox, m.y + self.oy, m, r * 1.05, self.cfg["default_marker_color"],
+                            False, alpha=255)
 
         flash = getattr(self, "_flash", None)
         if flash and time.monotonic() < flash[1]:
@@ -507,12 +519,15 @@ class MapScreenOverlay(_ClickThroughWindow):
                 p.setClipPath(clip)
             # Always-on layers (fish...) first, smaller and fainter: there can be hundreds on the big map.
             for m in st.markers:
-                if m.style:
+                if m.style and m.style != "player":
                     draw_marker(p, m.x + dx, m.y + dy, m, r * 0.8, self.cfg["default_marker_color"], False, alpha=175)
             draw_names(p, st.markers, dx, dy, r * 0.8)
             for m in st.markers:
                 if not m.style:
                     draw_marker(p, m.x + dx, m.y + dy, m, r, self.cfg["default_marker_color"], self.cfg["show_labels"])
+            for m in st.markers:
+                if m.style == "player":
+                    draw_marker(p, m.x + dx, m.y + dy, m, r * 1.1, self.cfg["default_marker_color"], False, alpha=255)
             p.restore()
         legend = list(st.legend) if self.cfg.get("show_legend") else []
         if legend or self.notes:

@@ -40,7 +40,7 @@ def main() -> int:
     C.CONFIG_PATH = tmp / "config.json"
     cfg = json.loads(C.CONFIG_PATH.read_text(encoding="utf-8"))
     cfg.update(toggle_hotkey="", refresh_hotkey="", check_for_data_updates=False, tracking_fps=10,
-               map_screen_fps=12)
+               map_screen_fps=12, map_fade_on_move=True, map_fade_speed="normal")
     C.CONFIG_PATH.write_text(json.dumps(cfg), encoding="utf-8")
 
     qapp = QApplication(sys.argv)

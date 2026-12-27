@@ -34,9 +34,10 @@ from .mapdetect import MultiMapTracker  # noqa: E402
 from .mapview import MapScreenDetector, MapWindowProbe, layout_view_layer, layout_view_markers, shift_view  # noqa: E402
 from .layers import (HOARD_LISTS, hoard_layer, hoard_type,  # noqa: E402
                      NEST_KINDS, Layer, layer_legend, load_layers, nest_layers, place_layers, spawn_index)
-from .markers import OverlayState, assign_colors, item_color, layout_layer, layout_markers  # noqa: E402
+from .markers import Marker, OverlayState, assign_colors, item_color, layout_layer, layout_markers  # noqa: E402
 from .overlay import MapScreenOverlay, Overlay  # noqa: E402
 from .panel import ControlPanel  # noqa: E402
+from .party import DEFAULT_RELAY_URL, PartyWorker, make_room_code, normalize_code, room_id  # noqa: E402
 from .quests import HOARD_KEY, NEST_KEY, ActiveQuestTracker, Quest, QuestDB, objective_id  # noqa: E402
 from .questlog import QuestLog  # noqa: E402
 from .updates import UpdateChecker  # noqa: E402
@@ -114,6 +115,58 @@ class TrackerWorker(QThread):
         self._map_dirty = True
         self._map_search = False  # F9: look on the other maps too
         self._layers_dirty = False  # food or fresh water switched: load them again
+        self._party_members: list = []  # PartyMember list from PartyWorker
+
+    def set_party_members(self, members: list) -> None:
+        with self._lock:
+            self._party_members = list(members)
+
+    def _party_minimap_markers(self, locator: MapLocator, fix: Fix, map_name: str,
+                               w: int, h: int, shape: str, r: float) -> list[Marker]:
+        with self._lock:
+            members = list(self._party_members)
+        if not members or not map_name:
+            return []
+        cx, cy = w / 2.0, h / 2.0
+        radius = min(w, h) / 2.0 - r - 2.0
+        out: list[Marker] = []
+        for m in members:
+            if m.map != map_name or m.x is None or m.y is None:
+                continue
+            pt = locator.full_to_minimap(fix, [[m.x, m.y]])[0]
+            x, y = float(pt[0]), float(pt[1])
+            dx, dy = x - cx, y - cy
+            inside = (math.hypot(dx, dy) <= radius) if shape == "circle" else (r <= x <= w - r and r <= y <= h - r)
+            if inside:
+                out.append(Marker(x, y, m.color, m.name, True, style="player"))
+            else:
+                ang = math.atan2(dy, dx)
+                if shape == "circle":
+                    ex, ey = cx + math.cos(ang) * radius, cy + math.sin(ang) * radius
+                else:
+                    ex = min(max(x, r), w - r)
+                    ey = min(max(y, r), h - r)
+                out.append(Marker(ex, ey, m.color, m.name, False, angle=ang, style="player"))
+        return out
+
+    def _party_view_markers(self, view, locator: MapLocator, map_name: str,
+                            screen_w: int, screen_h: int) -> list[Marker]:
+        with self._lock:
+            members = list(self._party_members)
+        if not members or not map_name:
+            return []
+        vx0, vy0, vx1, vy1 = view.viewport
+        x0, y0 = max(vx0, 4.0), max(vy0, 4.0)
+        x1, y1 = min(vx1, screen_w - 4.0), min(vy1, screen_h - 4.0)
+        out: list[Marker] = []
+        for m in members:
+            if m.map != map_name or m.x is None or m.y is None:
+                continue
+            pt = locator.full_to_minimap(view.fix, [[m.x, m.y]])[0]
+            x, y = float(pt[0]), float(pt[1])
+            if x0 <= x <= x1 and y0 <= y <= y1:
+                out.append(Marker(x, y, m.color, m.name, True, style="player"))
+        return out
 
     def reload_layers(self) -> None:
         """Food or fresh water switched in the control panel: load them again (no restart)."""
@@ -246,6 +299,7 @@ class TrackerWorker(QThread):
             k = layer.kind
             markers += layout_view_layer(view, locator, layer.points, mon["width"], mon["height"],
                                          k.label, k.color, k.style, names=layer.names)
+        markers += self._party_view_markers(view, locator, db.map_name, mon["width"], mon["height"])
         legend = self._legend(colors)
         vx0, vy0 = max(0.0, view.viewport[0]), max(0.0, view.viewport[1])
         vx1, vy1 = min(float(mon["width"]), view.viewport[2]), min(float(mon["height"]), view.viewport[3])
@@ -579,6 +633,7 @@ class TrackerWorker(QThread):
                         k = layer.kind
                         markers += layout_layer(locator.full_to_minimap(f, layer.points), w, h, shape,
                                                 cfg["marker_radius"] + 1, k.label, k.color, k.style, layer.names)
+                    markers += self._party_minimap_markers(locator, f, name, w, h, shape, cfg["marker_radius"])
                     if self.show_all:
                         status = "showing all quests"
                     else:
@@ -922,6 +977,10 @@ class App:
         self.db = QuestDB(self.cfg["active_map"])
         self.tracker: TrackerWorker | None = None
         self.quests: QuestWorker | None = None
+        self.party: PartyWorker | None = None
+        self.party_code = ""
+        self.party_status = "Not in a party"
+        self.party_members: list = []
         self.proc: QProcess | None = None
 
         self.overlay = Overlay(self.cfg, self.monitor)
@@ -1040,6 +1099,8 @@ class App:
             self._locators, self._locators_key = {}, key
         self.tracker.locators = self._locators
         self.tracker.maps_locked = getattr(self, "_maps_locked", False)
+        if self.party_members:
+            self.tracker.set_party_members(self.party_members)
         self.tracker.state_ready.connect(self.overlay.set_state)
         self.tracker.view_ready.connect(self.map_overlay.set_state)
         self.tracker.map_screen.connect(self.on_map_screen)
@@ -1389,6 +1450,71 @@ class App:
         if self.panel:
             self.panel.sync()
 
+    # ----- party position sharing -----
+    def _party_relay_url(self) -> str:
+        return (self.cfg.get("party_relay_url") or DEFAULT_RELAY_URL or "").strip()
+
+    def set_party_name(self, name: str) -> None:
+        clean = (name or "").strip()[:24]
+        self.cfg["party_name"] = clean
+        self._save_cfg_key("party_name", clean)
+        if self.party is not None:
+            self.party.set_name(clean)
+
+    def create_party(self, name: str = "") -> str:
+        code = make_room_code()
+        self.join_party(code, name or self.cfg.get("party_name", ""))
+        return code
+
+    def join_party(self, code: str, name: str = "") -> bool:
+        norm = normalize_code(code)
+        if not room_id(norm):
+            self.party_status = "Enter a room code (at least 4 letters or numbers)."
+            if self.panel:
+                self.panel.sync_live()
+            return False
+        self.leave_party()
+        if name is not None:
+            self.set_party_name(name)
+        relay = self._party_relay_url()
+        self.party_code = norm
+        self.party_status = f"Connecting to {norm}..."
+        self.party = PartyWorker(relay, norm, self.cfg.get("party_name", ""),
+                                 lambda: self.tracker.position if self.tracker else None)
+        self.party.members_changed.connect(self._on_party_members)
+        self.party.status_changed.connect(self._on_party_status)
+        self.party.start()
+        if self.panel:
+            self.panel.sync()
+        return True
+
+    def leave_party(self) -> None:
+        if self.party is not None:
+            w = self.party
+            self.party = None
+            w.stop()
+            if not w.wait(2500):
+                self._stragglers.append(w)
+        self.party_code = ""
+        self.party_members = []
+        self.party_status = "Not in a party"
+        if self.tracker is not None:
+            self.tracker.set_party_members([])
+        if self.panel:
+            self.panel.sync()
+
+    def _on_party_members(self, members: list) -> None:
+        self.party_members = list(members)
+        if self.tracker is not None:
+            self.tracker.set_party_members(self.party_members)
+        if self.panel:
+            self.panel.sync_live()
+
+    def _on_party_status(self, status: str) -> None:
+        self.party_status = status
+        if self.panel:
+            self.panel.sync_live()
+
     def set_layers(self, kinds: list[str], on: bool) -> None:
         """Food: show or hide food kinds (one item, or a whole group). Applied live: the tracker loads
         them again, nothing restarts."""
@@ -1545,6 +1671,7 @@ class App:
             QSystemTrayIcon.Information, 8000)
 
     def shutdown(self) -> None:
+        self.leave_party()
         self.stop_workers()
         for w in self._stragglers:
             if not w.wait(15000):  # last resort, so quitting can't crash: it's ending anyway
