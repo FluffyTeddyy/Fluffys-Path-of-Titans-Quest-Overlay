@@ -227,7 +227,8 @@ class TrackerWorker(QThread):
         water = [(freshwater.LABEL, freshwater.COLOR, "zone")] if getattr(self, "_fresh", None) else []
         return sorted(colors.items()) + layer_legend(self._shown_layers()) + water
 
-    def _emit_view(self, view, locator: MapLocator, db: QuestDB, index: dict, player, mon: dict) -> None:
+    def _emit_view(self, view, locator: MapLocator, db: QuestDB, index: dict, player, mon: dict,
+                   moving: bool = False) -> None:
         """Markers for the in-game map screen, in screen pixels."""
         if player is None:  # never saw the minimap: use the middle of the visible map instead
             player = locator.work_to_full(view.fix.apply([[mon["width"] / 2, mon["height"] / 2]]))[0]
@@ -250,7 +251,7 @@ class TrackerWorker(QThread):
         vx1, vy1 = min(float(mon["width"]), view.viewport[2]), min(float(mon["height"]), view.viewport[3])
         zones = self._zones(lambda pts: locator.full_to_minimap(view.fix, pts), vx0, vy0, vx1, vy1)
         self.view_ready.emit(OverlayState(True, True, markers, "", legend, (vx0 + 10, vy0 + 10),
-                                          zones=zones, clip=(vx0, vy0, vx1, vy1)))
+                                          zones=zones, clip=(vx0, vy0, vx1, vy1), map_moving=moving))
 
     def _make_locator(self, name: str) -> MapLocator:
         path = C.map_image_path(name)
@@ -408,7 +409,7 @@ class TrackerWorker(QThread):
                             if tracked and not moved:
                                 if t_cap - last_move_t < 0.030:
                                     continue
-                                if t_cap - last_move_t < 0.12 and lead_xy == (0.0, 0.0):
+                                if t_cap - last_move_t < 0.060 and lead_xy == (0.0, 0.0):
                                     continue
                             need_anchor = (view is None or not fresh
                                            or (tracked and detector.track_steps > 1
@@ -466,7 +467,8 @@ class TrackerWorker(QThread):
                             ww, wh = locator.work_size
                             emit_v = type(emit_v)(sfix, sfix.apply_inverse([[0, 0], [ww, 0], [ww, wh], [0, wh]]),
                                                   emit_v.viewport)
-                        self._emit_view(emit_v, locator, db, index, last_player, mon)
+                        moving = tracked and (moved or (last_move_t > 0.0 and t_cap - last_move_t < 0.060))
+                        self._emit_view(emit_v, locator, db, index, last_player, mon, moving=moving)
                         patch_r = _center_patch(view.viewport, mon)
                         px, py = patch_r["x"] - cap_off[0], patch_r["y"] - cap_off[1]
                         if (cap_img is not None and px >= 0 and py >= 0
@@ -1372,6 +1374,20 @@ class App:
     def set_map_screen_mode(self, on: bool) -> None:
         self._save_cfg_key("map_screen_mode", on)
         self.restart()
+
+    def set_map_fade_on_move(self, on: bool) -> None:
+        self.cfg["map_fade_on_move"] = bool(on)
+        self._save_cfg_key("map_fade_on_move", bool(on))
+        self.map_overlay.sync_fade_cfg()
+        if self.panel:
+            self.panel.sync()
+
+    def set_map_fade_speed(self, speed: str) -> None:
+        self.cfg["map_fade_speed"] = speed
+        self._save_cfg_key("map_fade_speed", speed)
+        self.map_overlay.sync_fade_cfg()
+        if self.panel:
+            self.panel.sync()
 
     def set_layers(self, kinds: list[str], on: bool) -> None:
         """Food: show or hide food kinds (one item, or a whole group). Applied live: the tracker loads

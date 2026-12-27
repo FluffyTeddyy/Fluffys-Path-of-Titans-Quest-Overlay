@@ -253,7 +253,7 @@ class MapScreenDetector:
         c_in, p_in = curr_pts[inl_mask], prev_pts[inl_mask]
         span = c_in.max(axis=0) - c_in.min(axis=0)
         if span[0] < gw * 0.25 or span[1] < gh * 0.25:
-            self.track_reason = f"narrow span"
+            self.track_reason = "narrow span"
             return None
 
         # Zero-rotation least-squares refit: the in-game map never rotates, so clamp angle to 0.

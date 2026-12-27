@@ -10,6 +10,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QImage, QPainter, QPainterPath, QPen, QPolygonF
 from PySide6.QtWidgets import QWidget
 
+from . import config as C
 from .markers import Marker, OverlayState
 from .winutil import exclude_from_capture
 
@@ -364,6 +365,12 @@ class MapScreenOverlay(_ClickThroughWindow):
         self._ox = 0
         self._oy = 0
         self._win_rect: tuple[int, int, int, int] | None = None
+        self._map_opacity = 1.0
+        self._fade_target = 1.0
+        self._fade_t = 0.0
+        self._fade_timer = QTimer(self)
+        self._fade_timer.setInterval(16)
+        self._fade_timer.timeout.connect(self._on_fade_tick)
         self.apply_geometry(cfg, monitor)
 
     def apply_geometry(self, cfg: dict, monitor: dict) -> None:
@@ -401,10 +408,39 @@ class MapScreenOverlay(_ClickThroughWindow):
         if self.isVisible():
             self.update()
 
+    def _on_fade_tick(self) -> None:
+        now = time.monotonic()
+        dt_ms = max(1.0, (now - self._fade_t) * 1000.0)
+        self._fade_t = now
+        out_ms, in_ms = C.fade_speed_ms(self.cfg.get("map_fade_speed"))
+        fading_out = self._fade_target < self._map_opacity
+        dur = out_ms if fading_out else in_ms
+        if dur <= 0:
+            self._map_opacity = self._fade_target
+            self._fade_timer.stop()
+        else:
+            step = dt_ms / dur
+            nxt = self._map_opacity - step if fading_out else self._map_opacity + step
+            if (fading_out and nxt <= self._fade_target) or (not fading_out and nxt >= self._fade_target):
+                self._map_opacity = self._fade_target
+                self._fade_timer.stop()
+            else:
+                self._map_opacity = nxt
+        self.update()
+
+    def sync_fade_cfg(self) -> None:
+        """Apply live changes to map_fade_on_move / map_fade_speed."""
+        if not self.cfg.get("map_fade_on_move", True):
+            self._fade_timer.stop()
+            if self._map_opacity != 1.0 or self._fade_target != 1.0:
+                self._map_opacity = self._fade_target = 1.0
+                if self.isVisible():
+                    self.update()
+
     def set_state(self, state: OverlayState) -> None:
         # The map often sits still while it's open: if no marker moved a pixel or more since the
         # last repaint, skip repainting. With lots of food shown that's thousands of shapes saved.
-        kinds = (state.visible, tuple(state.legend),
+        kinds = (state.visible, state.map_moving, tuple(state.legend),
                  tuple((m.color, m.style, m.ring, m.label if m.style in NAMED_STYLES else "") for m in state.markers),
                  tuple(len(z) for z in state.zones), state.clip is None)
         # Zones move with the map as a whole: one corner of each tells whether they moved.
@@ -421,6 +457,25 @@ class MapScreenOverlay(_ClickThroughWindow):
             self._painted = (kinds, pos)
         self.state = state
         show = state.visible and not self.user_hidden
+        fade_on = bool(self.cfg.get("map_fade_on_move", True))
+        if show and fade_on:
+            target = 0.0 if state.map_moving else 1.0
+            self._fade_target = target
+            out_ms, in_ms = C.fade_speed_ms(self.cfg.get("map_fade_speed"))
+            dur = out_ms if target < self._map_opacity else in_ms
+            if dur <= 0:
+                self._fade_timer.stop()
+                if self._map_opacity != target:
+                    self._map_opacity = target
+                    changed = True
+            elif abs(self._map_opacity - target) > 0.01 and not self._fade_timer.isActive():
+                self._fade_t = time.monotonic()
+                self._fade_timer.start()
+        else:
+            self._fade_timer.stop()
+            if self._map_opacity != 1.0 or self._fade_target != 1.0:
+                self._map_opacity = self._fade_target = 1.0
+                changed = True
         if show and not self.isVisible():
             self.show()
         elif not show and self.isVisible():
@@ -437,25 +492,28 @@ class MapScreenOverlay(_ClickThroughWindow):
         r = float(self.cfg["marker_radius"]) + 1
         p.setFont(QFont("Segoe UI", 9, QFont.DemiBold))
         dx, dy = -float(self._ox), -float(self._oy)
-        clip = None
-        if st.clip:
-            clip = QPainterPath()
-            x0, y0, x1, y1 = st.clip
-            clip.addRect(QRectF(x0 + dx, y0 + dy, x1 - x0, y1 - y0))
-        if st.zones:  # fresh water, kept inside the map window
-            draw_zones(p, st.zones, dx, dy, clip=clip)
-        p.save()
-        if clip is not None:
-            p.setClipPath(clip)
-        # Always-on layers (fish...) first, smaller and fainter: there can be hundreds on the big map.
-        for m in st.markers:
-            if m.style:
-                draw_marker(p, m.x + dx, m.y + dy, m, r * 0.8, self.cfg["default_marker_color"], False, alpha=175)
-        draw_names(p, st.markers, dx, dy, r * 0.8)
-        for m in st.markers:
-            if not m.style:
-                draw_marker(p, m.x + dx, m.y + dy, m, r, self.cfg["default_marker_color"], self.cfg["show_labels"])
-        p.restore()
+        if self._map_opacity > 0.01:
+            clip = None
+            if st.clip:
+                clip = QPainterPath()
+                x0, y0, x1, y1 = st.clip
+                clip.addRect(QRectF(x0 + dx, y0 + dy, x1 - x0, y1 - y0))
+            p.save()
+            if self._map_opacity < 0.99:
+                p.setOpacity(self._map_opacity)
+            if st.zones:  # fresh water, kept inside the map window
+                draw_zones(p, st.zones, dx, dy, clip=clip)
+            if clip is not None:
+                p.setClipPath(clip)
+            # Always-on layers (fish...) first, smaller and fainter: there can be hundreds on the big map.
+            for m in st.markers:
+                if m.style:
+                    draw_marker(p, m.x + dx, m.y + dy, m, r * 0.8, self.cfg["default_marker_color"], False, alpha=175)
+            draw_names(p, st.markers, dx, dy, r * 0.8)
+            for m in st.markers:
+                if not m.style:
+                    draw_marker(p, m.x + dx, m.y + dy, m, r, self.cfg["default_marker_color"], self.cfg["show_labels"])
+            p.restore()
         legend = list(st.legend) if self.cfg.get("show_legend") else []
         if legend or self.notes:
             # Small boxed legend in the map window's top-left corner; fish buffs at the bottom.

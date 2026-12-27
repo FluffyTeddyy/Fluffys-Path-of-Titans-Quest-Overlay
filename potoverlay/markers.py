@@ -34,6 +34,7 @@ class OverlayState:
     # and the rectangle to keep them in (map screen: the map window).
     zones: list = field(default_factory=list)
     clip: tuple[float, float, float, float] | None = None
+    map_moving: bool = False  # in-game map is being dragged/zoomed (fades markers out until still)
 
 
 QUEST_PALETTE = ["#ffd23f", "#3fd2ff", "#ff6b6b", "#7cff6b", "#c77dff", "#ff9f40", "#ff5fd2", "#ffffff"]

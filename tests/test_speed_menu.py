@@ -74,6 +74,25 @@ def main() -> int:
         C.CONFIG_PATH.write_text(json.dumps(disk), encoding="utf-8")
         app.restart()
         check("0 fps in config doesn't crash", app.tracker is not None and app.tracker.isRunning())
+
+        # Fade markers on map movement + fade speed presets (applied live, no restart).
+        app.open_panel("Settings")
+        check("fade on move defaults on", app.panel.row_map_fade.toggle.isChecked())
+        check("fade speed defaults to normal", app.panel.fade_buttons["normal"].isChecked())
+        app.panel.fade_buttons["instant"].click()
+        disk = json.loads(C.CONFIG_PATH.read_text(encoding="utf-8"))
+        check("instant fade speed saved", disk.get("map_fade_speed") == "instant")
+        from potoverlay.markers import OverlayState
+        app.map_overlay.set_state(OverlayState(True, True, [], "", clip=(0, 0, 800, 600), map_moving=True))
+        check("instant fade hides markers immediately on move", app.map_overlay._map_opacity == 0.0)
+        app.map_overlay.set_state(OverlayState(True, True, [], "", clip=(0, 0, 800, 600), map_moving=False))
+        check("instant fade restores markers immediately at rest", app.map_overlay._map_opacity == 1.0)
+        app.panel.row_map_fade.toggle.setChecked(False)
+        disk = json.loads(C.CONFIG_PATH.read_text(encoding="utf-8"))
+        check("fade on move saved off", disk.get("map_fade_on_move") is False)
+        check("fade speed buttons disabled when fade is off", not app.panel.fade_buttons["normal"].isEnabled())
+        app.map_overlay.set_state(OverlayState(True, True, [], "", clip=(0, 0, 800, 600), map_moving=True))
+        check("markers stay visible on move when fade is off", app.map_overlay._map_opacity == 1.0)
     finally:
         app.shutdown()
     print("\nALL PASSED" if failures == 0 else f"\n{failures} FAILED")

@@ -339,6 +339,8 @@ class _DXGIGrabber:
         if self._map(self._staging, 0, 1, 0, ctypes.byref(mapped)) != 0:
             return None
         try:
+            if not mapped.pData or mapped.RowPitch < w * 4 or mapped.RowPitch % 4 != 0:
+                return None
             row_px = mapped.RowPitch // 4
             buf = (ctypes.c_ubyte * (mapped.RowPitch * h)).from_address(mapped.pData)
             bgra = np.frombuffer(buf, dtype=np.uint8).reshape(h, row_px, 4)[:, :w, :]

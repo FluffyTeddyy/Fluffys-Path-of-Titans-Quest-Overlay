@@ -87,6 +87,10 @@ DEFAULTS: dict = {
     # --- In-game map screen ---
     # When the big map is open, put the quest markers on it too.
     "map_screen_mode": True,
+    # Fade markers out while dragging or zooming the in-game map, then fade them back in at rest.
+    "map_fade_on_move": True,
+    # How fast markers fade when map_fade_on_move is on: "instant", "fast", "normal", "slow".
+    "map_fade_speed": "normal",
     # On the big map, every spawn of the items your quests still need, all over the map (tray
     # toggle). Off: the quest area's spawns plus those near you, the same as on the minimap.
     "map_all_item_spawns": False,
@@ -216,6 +220,24 @@ def speed_preset_name(cfg: dict) -> str | None:
         if float(cfg["tracking_fps"]) == mm_fps and float(cfg["map_screen_fps"]) == map_fps:
             return name
     return None
+
+
+# Fade speed presets when map_fade_on_move is on: (id, label, fade-out ms, fade-in ms).
+FADE_SPEED_PRESETS = [
+    ("instant", "Instant", 0, 0),
+    ("fast", "Fast", 45, 70),
+    ("normal", "Normal", 80, 120),
+    ("slow", "Slow", 150, 240),
+]
+
+
+def fade_speed_ms(speed: str | None) -> tuple[int, int]:
+    """(fade-out ms, fade-in ms) for a map_fade_speed preset name; falls back to 'normal'."""
+    key = str(speed or "normal").strip().lower()
+    for pid, _, out_ms, in_ms in FADE_SPEED_PRESETS:
+        if pid == key:
+            return out_ms, in_ms
+    return 80, 120
 
 
 # Built-in screen positions for tested resolutions (default HUD scale), so most people never need

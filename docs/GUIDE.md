@@ -114,7 +114,7 @@ All settings are listed with comments in [potoverlay/config.py](../potoverlay/co
 - `marker_radius`, `show_labels`, `show_offscreen_arrows`, `show_legend`: marker look.
 - `auto_detect_map`, `map_search_after_s`: automatic map switching. The other maps are only searched at start (until the minimap is found) and after F9, so menus and loading screens don't load them.
 - `cpu_threads`: CPU threads for matching (default 2, so the game keeps its CPU).
-- `map_screen_mode`, `map_screen_fps`, `map_screen_min_inliers`: in-game map markers. Raise `map_screen_min_inliers` if something other than the map ever triggers them.
+- `map_screen_mode`, `map_fade_on_move`, `map_fade_speed`, `map_screen_fps`, `map_screen_min_inliers`: in-game map markers. `map_fade_on_move` (Settings → *Fade markers while moving the map*) fades markers out while dragging or zooming and back in at rest (`map_fade_speed`: `"instant"`, `"fast"`, `"normal"`, `"slow"`). Raise `map_screen_min_inliers` if something other than the map ever triggers them.
 - `only_when_game_focused`: markers hide when you alt-tab. With `stay_when_game_visible` (on by default; control panel: Settings → *Stay on when I click another window*) they stay while the game is still the window you see where the minimap and quest list are, e.g. after clicking a window on another screen and going back to the game with a controller.
 
 ## Tools and tests

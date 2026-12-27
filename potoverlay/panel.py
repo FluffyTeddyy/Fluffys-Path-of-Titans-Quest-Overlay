@@ -742,6 +742,9 @@ class ControlPanel(QWidget):
         c, cl = section("Overlay")
         self.row_map2 = OptionRow("Markers on the in-game map too", "Open the big map and your quest markers follow "
                                   "it as you pan and zoom.", self.app.set_map_screen_mode)
+        self.row_map_fade = OptionRow("Fade markers while moving the map", "Hides markers on the in-game map while "
+                                      "you drag or zoom, then fades them back in when the map stops.",
+                                      self.app.set_map_fade_on_move)
         self.row_stay = OptionRow("Stay on when I click another window", "As long as the game is still in view (e.g. "
                                   "you clicked something on another screen and went back to the game with a "
                                   "controller).", self.app.set_stay_when_game_visible)
@@ -750,7 +753,34 @@ class ControlPanel(QWidget):
         self.row_quit_tray = OptionRow("Quit to tray", "Closing this panel keeps the overlay running in the tray "
                                        "(bottom right); right-click its icon and pick Quit to stop it. Off: "
                                        "closing this panel quits the overlay.", self.app.set_quit_to_tray)
-        add_rows(cl, (self.row_map2, self.row_stay, self.row_open_start, self.row_quit_tray))
+        add_rows(cl, (self.row_map2, self.row_map_fade))
+        fade_row = QHBoxLayout()
+        fade_row.setContentsMargins(10, 4, 10, 8)
+        fade_lbl = label("Fade speed", "small")
+        fade_row.addWidget(fade_lbl)
+        fade_row.addSpacing(12)
+        fade_seg = QHBoxLayout()
+        fade_seg.setSpacing(0)
+        self.fade_buttons: dict[str, QPushButton] = {}
+        self.fade_group = QButtonGroup(self)
+        self.fade_group.setExclusive(True)
+        last_fade = len(C.FADE_SPEED_PRESETS) - 1
+        for i, (pid, pname, out_ms, in_ms) in enumerate(C.FADE_SPEED_PRESETS):
+            b = QPushButton(pname)
+            b.setObjectName("seg")
+            b.setProperty("pos", "first" if i == 0 else "last" if i == last_fade else "")
+            b.setCheckable(True)
+            b.setCursor(Qt.PointingHandCursor)
+            b.setToolTip("Switch immediately with no fade" if out_ms == 0
+                         else f"Fade out {out_ms} ms, fade in {in_ms} ms")
+            b.clicked.connect(lambda _=False, s=pid: self.app.set_map_fade_speed(s))
+            self.fade_group.addButton(b)
+            self.fade_buttons[pid] = b
+            fade_seg.addWidget(b)
+        fade_row.addLayout(fade_seg, 1)
+        cl.addLayout(fade_row)
+        cl.addWidget(separator())
+        add_rows(cl, (self.row_stay, self.row_open_start, self.row_quit_tray))
         lay.addWidget(c)
 
         s, sl = section("Update speed", "How often markers follow you. Faster is smoother and uses more CPU.")
@@ -904,6 +934,15 @@ class ControlPanel(QWidget):
         self.row_show.set(not app.overlay.user_hidden)
         for r in (self.row_map, self.row_map2):
             r.set(cfg.get("map_screen_mode"))
+        map_on = bool(cfg.get("map_screen_mode", True))
+        fade_on = bool(cfg.get("map_fade_on_move", True))
+        self.row_map_fade.set(fade_on, enabled=map_on)
+        fade_speed = str(cfg.get("map_fade_speed") or "normal").strip().lower()
+        self.fade_group.setExclusive(False)
+        for pid, b in self.fade_buttons.items():
+            b.setChecked(pid == fade_speed)
+            b.setEnabled(map_on and fade_on)
+        self.fade_group.setExclusive(True)
         for r in (self.row_nest, self.row_nest_q):
             r.set(cfg.get("nesting_mode"))
         for r in (self.row_water, self.row_water_q):
