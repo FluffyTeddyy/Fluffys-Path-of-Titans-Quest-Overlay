@@ -60,6 +60,7 @@ class MapScreenDetector:
         self.last_motion_px = 0.0  # screen-px shift on the last track() step
         self.last_pan_px = (0.0, 0.0)  # (dx, dy) screen-px map pan at viewport centre on last track()
         self.last_scale_step = 1.0     # scale ratio on last track() (1.0 = pure pan)
+        self.track_reason = ""         # why the last track() returned None (for timing log)
 
     @property
     def viewport(self) -> tuple[float, float, float, float] | None:
@@ -167,7 +168,7 @@ class MapScreenDetector:
             return None
         crop = img_bgr[y0:y1, x0:x1]
         k = min(1.0, 480.0 / max(crop.shape[1], crop.shape[0]))
-        small = cv2.resize(crop, None, fx=k, fy=k, interpolation=cv2.INTER_LINEAR) if k < 1.0 else crop
+        small = cv2.resize(crop, None, fx=k, fy=k, interpolation=cv2.INTER_AREA) if k < 1.0 else crop
         gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
         return gray, k, (float(ox + x0), float(oy + y0))
 
@@ -189,12 +190,15 @@ class MapScreenDetector:
         """Fast (~2-4 ms) frame-to-frame pan/zoom tracking using pyramidal Lucas-Kanade optical flow.
         Returns None if tracking loses confidence so the caller can fall back to full SIFT detect()."""
         if self._last_view is None or self._last_gray is None or self._viewport is None:
+            self.track_reason = "no anchor"
             return None
         res = self._crop_track_gray(img_bgr, offset)
         if res is None:
+            self.track_reason = "bad crop"
             return None
         curr_gray, k, origin = res
         if curr_gray.shape != self._last_gray.shape or origin != self._track_origin:
+            self.track_reason = f"shape {curr_gray.shape}!={self._last_gray.shape} or origin {origin}!={self._track_origin}"
             return None
 
         gh, gw = curr_gray.shape
@@ -205,15 +209,18 @@ class MapScreenDetector:
         p0 = cv2.goodFeaturesToTrack(self._last_gray, maxCorners=80, qualityLevel=0.02,
                                      minDistance=14, mask=mask, blockSize=7)
         if p0 is None or len(p0) < 16:
+            self.track_reason = f"few corners ({0 if p0 is None else len(p0)})"
             return None
 
         lk_params = dict(winSize=(17, 17), maxLevel=3,
                          criteria=(cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 15, 0.03))
         p1, st1, _ = cv2.calcOpticalFlowPyrLK(self._last_gray, curr_gray, p0, None, **lk_params)
         if p1 is None or st1 is None:
+            self.track_reason = "lk fwd failed"
             return None
         p0_back, st2, _ = cv2.calcOpticalFlowPyrLK(curr_gray, self._last_gray, p1, None, **lk_params)
         if p0_back is None or st2 is None:
+            self.track_reason = "lk bwd failed"
             return None
 
         fb_err = np.linalg.norm((p0 - p0_back).reshape(-1, 2), axis=1)
@@ -221,6 +228,7 @@ class MapScreenDetector:
         ok = ((st1.ravel() == 1) & (st2.ravel() == 1) & (fb_err < 1.5)
               & (p1_xy[:, 0] >= 0) & (p1_xy[:, 0] < gw) & (p1_xy[:, 1] >= 0) & (p1_xy[:, 1] < gh))
         if int(ok.sum()) < 16:
+            self.track_reason = f"few fb ({int(ok.sum())}/{len(p0)})"
             return None
 
         prev_pts = p0.reshape(-1, 2)[ok]
@@ -230,18 +238,22 @@ class MapScreenDetector:
             curr_pts, prev_pts, method=cv2.RANSAC, ransacReprojThreshold=2.0, maxIters=200, confidence=0.99
         )
         if M_step is None or inl is None:
+            self.track_reason = "ransac none"
             return None
         inl_mask = inl.ravel().astype(bool)
         n_inl = int(inl_mask.sum())
         if n_inl < 12 or n_inl / len(curr_pts) < 0.35:
+            self.track_reason = f"few inl ({n_inl}/{len(curr_pts)})"
             return None
         angle = math.atan2(M_step[1, 0], M_step[0, 0])
         if abs(angle) > math.radians(2.0):
+            self.track_reason = f"rot {math.degrees(angle):.1f}deg"
             return None
 
         c_in, p_in = curr_pts[inl_mask], prev_pts[inl_mask]
         span = c_in.max(axis=0) - c_in.min(axis=0)
         if span[0] < gw * 0.25 or span[1] < gh * 0.25:
+            self.track_reason = f"narrow span"
             return None
 
         # Zero-rotation least-squares refit: the in-game map never rotates, so clamp angle to 0.
@@ -250,13 +262,16 @@ class MapScreenDetector:
         denom = float((dc * dc).sum())
         s = float((dc * dp).sum() / denom) if denom > 1e-6 else 1.0
         if not (0.65 <= s <= 1.55):
+            self.track_reason = f"scale {s:.2f}"
             return None
         if abs(s - 1.0) < 0.002:  # pure pan: avoid accumulating tiny scale drift
             s = 1.0
         t = pm - s * cm
         err = np.linalg.norm((c_in * s + t) - p_in, axis=1)
         if float(err.mean()) > 1.5:
+            self.track_reason = f"err {float(err.mean()):.2f}"
             return None
+        self.track_reason = ""
 
         # Convert curr_gray -> prev_gray into curr_screen -> prev_screen.
         ox, oy = origin
@@ -402,6 +417,17 @@ class MapWindowProbe:
         except OSError:
             pass  # still works for this session
         return True
+
+
+def shift_view(view: MapView, locator: MapLocator, dx: float, dy: float) -> MapView:
+    """Return a copy of `view` shifted by (dx, dy) screen pixels (used to cancel 1-frame DWM
+    vblank lag during steady panning without mutating the tracker's anchor)."""
+    M = view.fix.M.copy()
+    M[:, 2] -= M[:, :2] @ np.array([dx, dy], np.float64)
+    fix = Fix(M, view.fix.inliers, view.fix.matches)
+    ww, wh = locator.work_size
+    polygon = fix.apply_inverse([[0, 0], [ww, 0], [ww, wh], [0, wh]])
+    return MapView(fix, polygon, view.viewport)
 
 
 def layout_view_layer(view: MapView, locator: MapLocator, points, screen_w: int, screen_h: int,

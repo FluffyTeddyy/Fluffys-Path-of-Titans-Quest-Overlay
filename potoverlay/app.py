@@ -31,7 +31,7 @@ from .appicon import make_icon  # noqa: E402
 from .capture import ScreenGrabber  # noqa: E402
 from .locator import Fix, MapLocator, StillMinimap, build_minimap_mask  # noqa: E402
 from .mapdetect import MultiMapTracker  # noqa: E402
-from .mapview import MapScreenDetector, MapWindowProbe, layout_view_layer, layout_view_markers  # noqa: E402
+from .mapview import MapScreenDetector, MapWindowProbe, layout_view_layer, layout_view_markers, shift_view  # noqa: E402
 from .layers import (HOARD_LISTS, hoard_layer, hoard_type,  # noqa: E402
                      NEST_KINDS, Layer, layer_legend, load_layers, nest_layers, place_layers, spawn_index)
 from .markers import OverlayState, assign_colors, item_color, layout_layer, layout_markers  # noqa: E402
@@ -40,8 +40,7 @@ from .panel import ControlPanel  # noqa: E402
 from .quests import HOARD_KEY, NEST_KEY, ActiveQuestTracker, Quest, QuestDB, objective_id  # noqa: E402
 from .questlog import QuestLog  # noqa: E402
 from .updates import UpdateChecker  # noqa: E402
-from .winutil import (GlobalHotkey, cursor_pos, game_in_view, game_is_focused,  # noqa: E402
-                      mouse_drag_button, region_points)
+from .winutil import GlobalHotkey, game_in_view, game_is_focused, region_points  # noqa: E402
 
 try:  # extras kept on this PC only: git-ignored, never in a release, nothing happens without it
     from . import local_extras  # noqa: E402
@@ -63,6 +62,7 @@ STILL_REUSE_S = 0.5  # standing still: reuse a minimap match for at most this lo
 MAP_PATCH = 200  # px: the patch of the in-game map that tells whether it was panned or zoomed
 MAP_STILL_PERIOD_S = 1 / 30  # in-game map open and still: how often to check it's still open
 MAP_REANCHOR_S = 2.5  # max time between SIFT anchor frames during a continuous map drag
+MAP_VIEW_SMOOTH = 0.78  # 0..1, high = snappy with a tiny bit of smoothing (~0.28-frame lag at 60 Hz)
 
 
 def _center_patch(viewport, mon: dict) -> dict:
@@ -227,8 +227,7 @@ class TrackerWorker(QThread):
         water = [(freshwater.LABEL, freshwater.COLOR, "zone")] if getattr(self, "_fresh", None) else []
         return sorted(colors.items()) + layer_legend(self._shown_layers()) + water
 
-    def _emit_view(self, view, locator: MapLocator, db: QuestDB, index: dict, player, mon: dict,
-                   drag_anchor: tuple[int, int, int, float] | None = None) -> None:
+    def _emit_view(self, view, locator: MapLocator, db: QuestDB, index: dict, player, mon: dict) -> None:
         """Markers for the in-game map screen, in screen pixels."""
         if player is None:  # never saw the minimap: use the middle of the visible map instead
             player = locator.work_to_full(view.fix.apply([[mon["width"] / 2, mon["height"] / 2]]))[0]
@@ -251,7 +250,7 @@ class TrackerWorker(QThread):
         vx1, vy1 = min(float(mon["width"]), view.viewport[2]), min(float(mon["height"]), view.viewport[3])
         zones = self._zones(lambda pts: locator.full_to_minimap(view.fix, pts), vx0, vy0, vx1, vy1)
         self.view_ready.emit(OverlayState(True, True, markers, "", legend, (vx0 + 10, vy0 + 10),
-                                          zones=zones, clip=(vx0, vy0, vx1, vy1), drag_anchor=drag_anchor))
+                                          zones=zones, clip=(vx0, vy0, vx1, vy1)))
 
     def _make_locator(self, name: str) -> MapLocator:
         path = C.map_image_path(name)
@@ -265,6 +264,8 @@ class TrackerWorker(QThread):
         mm = cfg["minimap"]
         w, h, shape = int(mm["w"]), int(mm["h"]), mm.get("shape", "circle")
         grab = ScreenGrabber(cfg["monitor"])
+        if hasattr(grab, "enable_fast"):
+            grab.enable_fast()
         mask = build_minimap_mask(w, h, shape, cfg["center_mask"], cfg["edge_mask"])
         period = 1.0 / max(1.0, float(cfg["tracking_fps"]))
         maps = MultiMapTracker(
@@ -302,8 +303,10 @@ class TrackerWorker(QThread):
         map_still = StillMinimap(np.full((MAP_PATCH, MAP_PATCH), 255, np.uint8))
         last_view = None  # (view, when found, patch region)
         last_anchor_t = 0.0  # when SIFT last anchored the in-game map view
-        prev_drag: tuple[int, int, int] | None = None  # (cursor_x, cursor_y, button) at last map capture
-        drag_gain = 0.0  # confirmed map-px per mouse-px while dragging (0 = not mouse-dragging)
+        last_move_t = 0.0  # when the map last actually moved (for rest re-anchor)
+        prev_vel: tuple[float, float] | None = None  # previous frame's pan velocity (screen px/s)
+        lead_xy = (0.0, 0.0)  # smoothly ramped 1-frame vblank lead in screen px
+        view_smooth: np.ndarray | None = None  # gently smoothed display transform (never mutates tracker)
         errors = 0  # frames that failed (logged, then tracking carries on)
         while not self._stop:
             try:
@@ -327,8 +330,9 @@ class TrackerWorker(QThread):
                     if on_map_screen:
                         on_map_screen = False
                         detector.reset_viewport()
-                        last_view = prev_drag = None
-                        drag_gain = 0.0
+                        last_view = prev_vel = view_smooth = None
+                        lead_xy = (0.0, 0.0)
+                        last_move_t = 0.0
                         self._leave_map_screen()
                     _sleep_until(t0 + 0.3, lambda: self._stop)
                     continue
@@ -338,83 +342,131 @@ class TrackerWorker(QThread):
                     locator = maps.locator(maps.active)
                     view = None
                     tracked = False
+                    moved_from_still = False
+                    use_dxgi = getattr(grab, "dxgi_active", False)
                     # The map sitting still (not panned or zoomed): only look at the title bar (is it
                     # still open?) and a patch in the middle of the map (did it move?), in one small
-                    # capture, ~30 times a second. Closing then hides the markers within a frame or two.
+                    # capture. With DXGI, wait_ms=25 sleeps in the kernel and wakes on the exact
+                    # frame movement starts.
                     if (probe_learned and last_view is not None and detector.track_steps == 0
                             and time.perf_counter() - last_view[1] < STILL_REUSE_S):
-                        strip_img, patch = grab.grab_many([probe.region, last_view[2]])
+                        if use_dxgi:
+                            strip_img, patch = grab.grab_many([probe.region, last_view[2]], wait_ms=25)
+                        else:
+                            strip_img, patch = grab.grab_many([probe.region, last_view[2]])
                         s = probe.score_image(strip_img)
                         if s is not None and s < probe.CLOSED:
                             view_misses = 99  # the window's title bar is gone: closed
                         elif map_still.same(patch):
-                            prev_drag = None
-                            drag_gain = 0.0
-                            _sleep_until(t0 + MAP_STILL_PERIOD_S, lambda: self._stop)
+                            if not use_dxgi:
+                                _sleep_until(t0 + MAP_STILL_PERIOD_S, lambda: self._stop)
                             continue
+                        else:
+                            # Movement just started: DXGI already latched this new frame into its
+                            # GPU copy, so the viewport read right below has the fresh pixels even
+                            # though AcquireNextFrame(0) will return WAIT_TIMEOUT.
+                            moved_from_still = True
+                            last_anchor_t = time.perf_counter()
                     cap_img = None
                     cap_off = (0, 0)
-                    cap_btn = mouse_drag_button()
-                    cap_cur = cursor_pos() if cap_btn else None
                     if view_misses < 99:
                         vp_region = detector.viewport_region() if probe_learned else None
+                        wait_ms = 20 if (use_dxgi and detector.track_steps > 0) else 0
                         if vp_region is not None:
-                            strip_img, cap_img = grab.grab_many([probe.region, vp_region])
+                            if wait_ms:
+                                strip_img, cap_img = grab.grab_many([probe.region, vp_region], wait_ms=wait_ms)
+                            else:
+                                strip_img, cap_img = grab.grab_many([probe.region, vp_region])
                             cap_off = (vp_region["x"], vp_region["y"])
                         else:
                             cap_img = grab.grab()  # full screen until title bar is learned
                             strip_img = probe.crop(cap_img) if probe_learned else None
                         t_cap = time.perf_counter()
+                        fresh = moved_from_still or getattr(grab, "last_fresh", True)
                         s = probe.score_image(strip_img) if probe_learned else None
                         if s is not None and s < probe.CLOSED:
                             view_misses = 99  # the window's title bar is gone: closed, no need to wait
                         elif locator:
-                            if t_cap - last_anchor_t < MAP_REANCHOR_S:
+                            # If DXGI waited 20 ms with no new game present while fast-tracking, or
+                            # the map has had zero real motion for 120 ms, the drag has paused: run
+                            # one SIFT re-anchor so resting markers snap cleanly.
+                            if fresh and (detector.track_steps == 0 or t_cap - last_anchor_t < MAP_REANCHOR_S):
+                                if detector.track_steps == 0:
+                                    last_anchor_t = t_cap
                                 view = detector.track(locator, cap_img, cap_off)
                                 tracked = view is not None
-                            # Re-anchor with SIFT if fast tracking missed, enough time passed, or
-                            # the user just finished dragging (sub-pixel snap at rest).
-                            if view is None or (tracked and detector.track_steps > 1
-                                                and detector.last_motion_px < 0.75 and cap_btn == 0):
+                            moved = tracked and detector.last_motion_px >= 0.4
+                            if moved:
+                                prev_move_t = last_move_t
+                                last_move_t = t_cap
+                            else:
+                                prev_move_t = last_move_t
+                            # Single repeated game frame (< 30 ms since last motion): skip so lead
+                            # stays steady. Once still for >= 30 ms, let the loop emit with lead
+                            # decaying smoothly to (0, 0) so markers settle right onto the resting
+                            # map before the 120 ms SIFT re-anchor (zero jump on stop).
+                            if tracked and not moved:
+                                if t_cap - last_move_t < 0.030:
+                                    continue
+                                if t_cap - last_move_t < 0.12 and lead_xy == (0.0, 0.0):
+                                    continue
+                            need_anchor = (view is None or not fresh
+                                           or (tracked and detector.track_steps > 1
+                                               and t_cap - last_move_t >= 0.12))
+                            if need_anchor:
                                 anchored = detector.detect(locator, cap_img, cap_off)
                                 if anchored is not None:
                                     view = anchored
                                     tracked = False
+                                    prev_vel = None
+                                    lead_xy = (0.0, 0.0)
                                     last_anchor_t = time.perf_counter()
-                        mode = "tracked" if tracked else ("map found" if view is not None else "map NOT found")
-                        self._mlog(f"map open: capture {(t_cap - t0) * 1000:.0f} ms, title bar "
-                                   + ("not learned" if s is None else f"{s:.2f}")
-                                   + f", {mode}, frame took {(time.perf_counter() - t0) * 1000:.0f} ms")
+                        mode = ("tracked" if tracked else
+                                ("SIFT" + (f" ({detector.track_reason})" if detector.track_reason else "")
+                                 if view is not None else "map NOT found"))
+                        self._mlog(f"map open (dxgi={int(use_dxgi)} fresh={int(fresh)} step={detector.track_steps} "
+                                   f"mot={detector.last_motion_px:.1f}): cap {(t_cap - t0) * 1000:.0f} ms, "
+                                   + f"{mode}, total {(time.perf_counter() - t0) * 1000:.0f} ms")
                     else:
                         self._mlog(f"map still: title bar {s:.2f}, closed")
                     if view is not None:
                         view_misses = 0
                         view_frames += 1
-                        # Calibrate mouse-drag gain whenever a pure pan matches the held mouse drag.
-                        if cap_btn and cap_cur is not None:
-                            if tracked and prev_drag is not None and prev_drag[2] == cap_btn:
-                                mdx, mdy = cap_cur[0] - prev_drag[0], cap_cur[1] - prev_drag[1]
-                                md = math.hypot(mdx, mdy)
-                                pdx, pdy = detector.last_pan_px
-                                pd = math.hypot(pdx, pdy)
-                                if abs(detector.last_scale_step - 1.0) >= 0.015:
-                                    drag_gain = 0.0
-                                elif md >= 3.0 and pd >= 2.0:
-                                    cos = (mdx * pdx + mdy * pdy) / (md * pd)
-                                    ratio = pd / md
-                                    if cos > 0.85 and 0.25 <= ratio <= 3.0:
-                                        drag_gain = ratio if drag_gain <= 0.0 else 0.7 * drag_gain + 0.3 * ratio
-                                    else:
-                                        drag_gain = 0.0
-                                elif md >= 8.0 and pd < 1.5:
-                                    drag_gain = 0.0
-                            prev_drag = (cap_cur[0], cap_cur[1], cap_btn)
+                        # Compute pan velocity in screen px/s (handles games running 35-55 FPS on a
+                        # 60 Hz screen cleanly), then smoothly ramp ~15 ms of lead to cancel DWM
+                        # vblank + paint latency without ever mutating the tracker's anchor.
+                        target_lead = (0.0, 0.0)
+                        if tracked and moved and abs(detector.last_scale_step - 1.0) < 0.005:
+                            px, py = detector.last_pan_px
+                            dt_m = max(0.012, min(0.06, t_cap - prev_move_t)) if prev_move_t > 0 else 0.017
+                            vx, vy = px / dt_m, py / dt_m
+                            vm = math.hypot(vx, vy)
+                            if prev_vel is not None and vm >= 100.0:
+                                vm0 = math.hypot(prev_vel[0], prev_vel[1])
+                                if vm0 >= 100.0:
+                                    cos = (vx * prev_vel[0] + vy * prev_vel[1]) / (vm * vm0)
+                                    ratio = vm / vm0
+                                    if cos > 0.85 and 0.4 <= ratio <= 2.5:
+                                        # 15 ms lead (blended with previous velocity for smoothness)
+                                        target_lead = (0.0075 * (vx + prev_vel[0]), 0.0075 * (vy + prev_vel[1]))
+                            prev_vel = (vx, vy) if vm >= 80.0 else None
                         else:
-                            prev_drag = None
-                            drag_gain = 0.0
-                        drag_anchor = ((cap_cur[0], cap_cur[1], cap_btn, drag_gain)
-                                       if cap_btn and cap_cur is not None and drag_gain > 0.0 else None)
-                        self._emit_view(view, locator, db, index, last_player, mon, drag_anchor=drag_anchor)
+                            prev_vel = None
+                        lead_xy = (0.45 * lead_xy[0] + 0.55 * target_lead[0],
+                                   0.45 * lead_xy[1] + 0.55 * target_lead[1])
+                        if math.hypot(*lead_xy) < 0.4:
+                            lead_xy = (0.0, 0.0)
+                        emit_v = shift_view(view, locator, lead_xy[0], lead_xy[1]) if lead_xy != (0.0, 0.0) else view
+                        vx0, vy0, vx1, vy1 = emit_v.viewport
+                        view_smooth = _blend_view(view_smooth, emit_v.fix.M, MAP_VIEW_SMOOTH,
+                                                  (vx0 + vx1) / 2.0, (vy0 + vy1) / 2.0,
+                                                  max(vx1 - vx0, vy1 - vy0))
+                        if view_smooth is not emit_v.fix.M:
+                            sfix = Fix(view_smooth, emit_v.fix.inliers, emit_v.fix.matches)
+                            ww, wh = locator.work_size
+                            emit_v = type(emit_v)(sfix, sfix.apply_inverse([[0, 0], [ww, 0], [ww, wh], [0, wh]]),
+                                                  emit_v.viewport)
+                        self._emit_view(emit_v, locator, db, index, last_player, mon)
                         patch_r = _center_patch(view.viewport, mon)
                         px, py = patch_r["x"] - cap_off[0], patch_r["y"] - cap_off[1]
                         if (cap_img is not None and px >= 0 and py >= 0
@@ -425,8 +477,9 @@ class TrackerWorker(QThread):
                         if not probe_learned and view_frames >= 3 and cap_img is not None and cap_off == (0, 0):
                             probe_learned = probe.learn(cap_img, view.viewport)
                     else:
-                        last_view = prev_drag = None
-                        drag_gain = 0.0
+                        last_view = prev_vel = view_smooth = None
+                        lead_xy = (0.0, 0.0)
+                        last_move_t = 0.0
                         view_misses += 1
                         # Hide straight away so stale markers never hang around; give the matcher one
                         # more try before leaving map mode (a single frame can fail mid-zoom).
@@ -442,10 +495,11 @@ class TrackerWorker(QThread):
                             self._leave_map_screen()
                             if locator:
                                 locator.reset()
-                    busy = time.perf_counter() - t0
-                    base_fps = max(1.0, float(cfg["map_screen_fps"]))
-                    fps = min(120.0, max(base_fps * 6.0, 60.0)) if tracked else base_fps
-                    _sleep_until(t0 + max(1.0 / fps, busy), lambda: self._stop)
+                    if not (tracked and getattr(grab, "dxgi_active", False)):
+                        busy = time.perf_counter() - t0
+                        base_fps = max(1.0, float(cfg["map_screen_fps"]))
+                        fps = min(120.0, max(base_fps * 6.0, 60.0)) if tracked else base_fps
+                        _sleep_until(t0 + max(1.0 / fps, busy), lambda: self._stop)
                     continue
                 if maps.locator(maps.active) is None and not maps.auto:
                     err = maps.errors.get(maps.active, "no map selected")
@@ -569,8 +623,9 @@ class TrackerWorker(QThread):
                                + f", took {(time.perf_counter() - now) * 1000:.0f} ms")
                     if view is not None:
                         on_map_screen, view_misses, smooth = True, 0, None
-                        last_fix = last_view = prev_drag = None
-                        drag_gain = 0.0
+                        last_fix = last_view = prev_vel = view_smooth = None
+                        lead_xy = (0.0, 0.0)
+                        last_move_t = 0.0
                         last_anchor_t = time.perf_counter()
                         view_frames = 1
                         # Found via the title bar: it's confirmed. Found another way: (re)learn it.
@@ -593,8 +648,9 @@ class TrackerWorker(QThread):
                     detector.reset_viewport()
                     self.map_screen.emit(False)
                 self.view_ready.emit(OverlayState(False))
-                smooth = last_fix = last_view = prev_drag = None
-                drag_gain = 0.0
+                smooth = last_fix = last_view = prev_vel = view_smooth = None
+                lead_xy = (0.0, 0.0)
+                last_move_t = 0.0
                 _sleep_until(time.perf_counter() + 1.0, lambda: self._stop)
         grab.close()
 
@@ -694,6 +750,25 @@ def pick_nearest(groups: list[frozenset[str]], index: dict[str, Quest], player) 
             # would draw the same markers twice.
             out[f"{best.name}|{best.poi}"] = best
     return list(out.values())
+
+
+def _blend_view(prev: np.ndarray | None, new: np.ndarray, alpha: float,
+                vcx: float, vcy: float, span: float) -> np.ndarray:
+    """Gentle smoothing for the non-rotating in-game map transform around the viewport centre;
+    snaps immediately on big jumps."""
+    if prev is None or alpha >= 1.0:
+        return new
+    c_scr = np.array([vcx, vcy], np.float64)
+    pc = prev[:, :2] @ c_scr + prev[:, 2]
+    nc = new[:, :2] @ c_scr + new[:, 2]
+    ps, ns = float(prev[0, 0]), float(new[0, 0])
+    if ps <= 1e-6 or ns <= 1e-6 or not (0.5 < ns / ps < 2.0):
+        return new
+    if np.linalg.norm(nc - pc) > 0.35 * max(span, 200.0) * ns:
+        return new
+    c = pc + alpha * (nc - pc)
+    s = ps + alpha * (ns - ps)
+    return np.array([[s, 0.0, c[0] - s * vcx], [0.0, s, c[1] - s * vcy]], np.float64)
 
 
 def _blend(prev: np.ndarray | None, new: np.ndarray, alpha: float, w: int, h: int) -> np.ndarray:

@@ -7,11 +7,11 @@ import time
 import numpy as np
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen, QPolygonF
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QImage, QPainter, QPainterPath, QPen, QPolygonF
 from PySide6.QtWidgets import QWidget
 
 from .markers import Marker, OverlayState
-from .winutil import cursor_pos, exclude_from_capture, mouse_drag_button
+from .winutil import exclude_from_capture
 
 PAD = 48  # space around the minimap for edge arrows, labels and status text
 LEGEND_W = 200  # extra space on the left for the quest legend
@@ -20,54 +20,81 @@ _FLAGS = (Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
           | Qt.WindowTransparentForInput | Qt.WindowDoesNotAcceptFocus)
 
 
+_TEXT_CACHE: dict[tuple, tuple[QImage, float, float]] = {}
+_MARKER_CACHE: dict[tuple, tuple[QImage, float]] = {}
+_CACHE_MAX = 512
+
+
 def draw_text(p: QPainter, pos: QPointF, text: str, color: QColor) -> None:
-    path = QPainterPath()
-    path.addText(pos, p.font(), text)
-    p.strokePath(path, QPen(QColor(0, 0, 0, 220), 3))
-    p.fillPath(path, color)
+    if not text:
+        return
+    f = p.font()
+    key = (text, color.rgba(), f.family(), f.pointSize(), f.weight())
+    hit = _TEXT_CACHE.get(key)
+    if hit is None:
+        path = QPainterPath()
+        path.addText(QPointF(0.0, 0.0), f, text)
+        br = path.boundingRect()
+        pad = 3
+        x0 = math.floor(br.left()) - pad
+        y0 = math.floor(br.top()) - pad
+        w = max(1, math.ceil(br.right()) + pad - x0)
+        h = max(1, math.ceil(br.bottom()) + pad - y0)
+        img = QImage(w, h, QImage.Format_ARGB32_Premultiplied)
+        img.fill(0)
+        ip = QPainter(img)
+        ip.setRenderHint(QPainter.Antialiasing)
+        ip.translate(-x0, -y0)
+        ip.strokePath(path, QPen(QColor(0, 0, 0, 220), 3))
+        ip.fillPath(path, color)
+        ip.end()
+        if len(_TEXT_CACHE) >= _CACHE_MAX:
+            _TEXT_CACHE.clear()
+        hit = (img, float(x0), float(y0))
+        _TEXT_CACHE[key] = hit
+    img, ox, oy = hit
+    p.drawImage(QPointF(pos.x() + ox, pos.y() + oy), img)
 
 
-def draw_marker(p: QPainter, x: float, y: float, m: Marker, r: float, default_color: str, label: bool,
-                alpha: int = 255) -> None:
-    col = QColor(m.color) if QColor.isValidColorName(m.color) else QColor(default_color)
-    col.setAlpha(alpha)
+def _draw_marker_shape(p: QPainter, x: float, y: float, style: str, ring: bool, r: float,
+                       col: QColor, alpha: int) -> None:
     p.setPen(QPen(QColor(0, 0, 0, min(230, alpha)), 2))
     p.setBrush(col)
-    if m.style == "fish":
+    if style == "fish":
         # A little fish: oval body, tail to the right. Never mistaken for a quest dot.
         p.setPen(QPen(QColor(0, 0, 0, min(230, alpha)), 1.5))
         p.drawEllipse(QPointF(x - r * 0.25, y), r * 0.9, r * 0.55)
         p.drawPolygon(QPolygonF([QPointF(x + r * 0.45, y), QPointF(x + r * 1.15, y - r * 0.55),
                                  QPointF(x + r * 1.15, y + r * 0.55)]))
         return
-    if m.style:  # food layers: a small shape per food group, outlined thinly
+    if style:  # food layers: a small shape per food group, outlined thinly
         p.setPen(QPen(QColor(0, 0, 0, min(230, alpha)), 1.5))
         s = r * 0.8
-        if m.style == "diamond":
+        if style == "diamond":
             p.drawPolygon(QPolygonF([QPointF(x, y - s), QPointF(x + s, y), QPointF(x, y + s), QPointF(x - s, y)]))
-        elif m.style == "triangle":
+        elif style == "triangle":
             p.drawPolygon(QPolygonF([QPointF(x, y - s), QPointF(x + s, y + s * 0.8), QPointF(x - s, y + s * 0.8)]))
-        elif m.style == "square":
+        elif style == "square":
             p.drawRect(QRectF(x - s * 0.75, y - s * 0.75, s * 1.5, s * 1.5))
-        elif m.style == "mushroom":
+        elif style == "mushroom":
             path = QPainterPath()  # cap (half disc) on a short stem
             path.moveTo(x - s, y)
             path.arcTo(QRectF(x - s, y - s, 2 * s, 2 * s), 180, -180)
             path.closeSubpath()
             p.drawRect(QRectF(x - s * 0.3, y, s * 0.6, s * 0.7))
             p.drawPath(path)
-        elif m.style == "leaf":
+        elif style == "leaf":
             path = QPainterPath()
             path.moveTo(x - s, y + s * 0.6)
             path.quadTo(x - s * 0.6, y - s, x + s, y - s * 0.6)
             path.quadTo(x + s * 0.6, y + s, x - s, y + s * 0.6)
             p.drawPath(path)
-        elif m.style in ("star", "smallstar"):  # points of interest, landmarks
-            outer = s * (1.35 if m.style == "star" else 1.05)
+        elif style in ("star", "smallstar"):  # points of interest, landmarks
+            outer = s * (1.35 if style == "star" else 1.05)
             p.drawPolygon(QPolygonF([QPointF(x + math.sin(i * math.pi / 5) * (outer if i % 2 == 0 else outer * 0.45),
                                              y - math.cos(i * math.pi / 5) * (outer if i % 2 == 0 else outer * 0.45))
                                      for i in range(10)]))
-        elif m.style == "eye":  # lookouts: an eye with a dark pupil
+        elif style == "eye":  # lookouts: an eye with a dark pupil
             path = QPainterPath()
             path.moveTo(x - s * 1.2, y)
             path.quadTo(x, y - s * 1.3, x + s * 1.2, y)
@@ -79,21 +106,48 @@ def draw_marker(p: QPainter, x: float, y: float, m: Marker, r: float, default_co
         else:  # "dot"
             p.drawEllipse(QPointF(x, y), s * 0.7, s * 0.7)
         return
-    if m.inside and m.ring:
+    if ring:
         p.setBrush(Qt.NoBrush)
         p.drawEllipse(QPointF(x, y), r * 1.7, r * 1.7)
         p.setPen(QPen(col, 2.5))
         p.drawEllipse(QPointF(x, y), r * 1.7, r * 1.7)
-    elif m.inside:
-        p.drawEllipse(QPointF(x, y), r, r)
     else:
-        ca, sa = math.cos(m.angle), math.sin(m.angle)
-        tip = QPointF(x + ca * r * 1.8, y + sa * r * 1.8)
-        left = QPointF(x - sa * r, y + ca * r)
-        right = QPointF(x + sa * r, y - ca * r)
-        p.drawPolygon(QPolygonF([tip, left, right]))
-    if label and m.inside:
-        draw_text(p, QPointF(x + r + 3, y + 4), m.label, col)
+        p.drawEllipse(QPointF(x, y), r, r)
+
+
+def draw_marker(p: QPainter, x: float, y: float, m: Marker, r: float, default_color: str, label: bool,
+                alpha: int = 255) -> None:
+    col = QColor(m.color) if QColor.isValidColorName(m.color) else QColor(default_color)
+    col.setAlpha(alpha)
+    if m.style or m.inside:
+        key = (m.style, bool(m.ring and not m.style), round(r, 2), col.rgba())
+        hit = _MARKER_CACHE.get(key)
+        if hit is None:
+            half = math.ceil(r * 2.2) + 3
+            size = half * 2
+            img = QImage(size, size, QImage.Format_ARGB32_Premultiplied)
+            img.fill(0)
+            ip = QPainter(img)
+            ip.setRenderHint(QPainter.Antialiasing)
+            _draw_marker_shape(ip, float(half), float(half), m.style, bool(m.ring and not m.style), r, col, alpha)
+            ip.end()
+            if len(_MARKER_CACHE) >= _CACHE_MAX:
+                _MARKER_CACHE.clear()
+            hit = (img, float(half))
+            _MARKER_CACHE[key] = hit
+        img, half = hit
+        p.drawImage(QPointF(x - half, y - half), img)
+        if label and not m.style and m.inside:
+            draw_text(p, QPointF(x + r + 3, y + 4), m.label, col)
+        return
+    # Offscreen edge arrow (rotated per marker)
+    p.setPen(QPen(QColor(0, 0, 0, min(230, alpha)), 2))
+    p.setBrush(col)
+    ca, sa = math.cos(m.angle), math.sin(m.angle)
+    tip = QPointF(x + ca * r * 1.8, y + sa * r * 1.8)
+    left = QPointF(x - sa * r, y + ca * r)
+    right = QPointF(x + sa * r, y - ca * r)
+    p.drawPolygon(QPolygonF([tip, left, right]))
 
 
 NAMED_STYLES = ("star", "smallstar")  # places whose name is written next to them
@@ -310,12 +364,6 @@ class MapScreenOverlay(_ClickThroughWindow):
         self._ox = 0
         self._oy = 0
         self._win_rect: tuple[int, int, int, int] | None = None
-        self._drag_dx = 0.0
-        self._drag_dy = 0.0
-        # 120 Hz mouse-follow timer: active only while a confirmed map drag is in progress.
-        self._drag_timer = QTimer(self)
-        self._drag_timer.setInterval(8)
-        self._drag_timer.timeout.connect(self._on_drag_tick)
         self.apply_geometry(cfg, monitor)
 
     def apply_geometry(self, cfg: dict, monitor: dict) -> None:
@@ -353,35 +401,6 @@ class MapScreenOverlay(_ClickThroughWindow):
         if self.isVisible():
             self.update()
 
-    def _update_drag_offset(self) -> bool:
-        """Shift markers by mouse movement since the last vision capture, cancelling capture lag."""
-        anchor = self.state.drag_anchor
-        if not self.state.visible or self.user_hidden or anchor is None:
-            self._drag_timer.stop()
-            if self._drag_dx != 0.0 or self._drag_dy != 0.0:
-                self._drag_dx = self._drag_dy = 0.0
-                return True
-            return False
-        ax, ay, btn, gain = anchor
-        if mouse_drag_button() != btn:
-            # Button released: freeze at the final cursor offset until the next vision frame arrives
-            # (avoiding a 1-frame jump backwards).
-            self._drag_timer.stop()
-            return False
-        cur = cursor_pos()
-        if cur is None:
-            return False
-        ndx = max(-250.0, min(250.0, (cur[0] - ax) * gain))
-        ndy = max(-250.0, min(250.0, (cur[1] - ay) * gain))
-        if abs(ndx - self._drag_dx) >= 0.5 or abs(ndy - self._drag_dy) >= 0.5:
-            self._drag_dx, self._drag_dy = ndx, ndy
-            return True
-        return False
-
-    def _on_drag_tick(self) -> None:
-        if self._update_drag_offset():
-            self.update()
-
     def set_state(self, state: OverlayState) -> None:
         # The map often sits still while it's open: if no marker moved a pixel or more since the
         # last repaint, skip repainting. With lots of food shown that's thousands of shapes saved.
@@ -398,20 +417,10 @@ class MapScreenOverlay(_ClickThroughWindow):
                    or float(np.max(np.abs(last[1] - pos))) >= 1.0)
         if state.visible and self._fit_viewport(state.clip):
             changed = True
-        self.state = state
-        show = state.visible and not self.user_hidden
-        if show and state.drag_anchor is not None:
-            if self._update_drag_offset():
-                changed = True
-            if not self._drag_timer.isActive():
-                self._drag_timer.start()
-        else:
-            self._drag_timer.stop()
-            if self._drag_dx != 0.0 or self._drag_dy != 0.0:
-                self._drag_dx = self._drag_dy = 0.0
-                changed = True
         if changed:
             self._painted = (kinds, pos)
+        self.state = state
+        show = state.visible and not self.user_hidden
         if show and not self.isVisible():
             self.show()
         elif not show and self.isVisible():
@@ -428,25 +437,24 @@ class MapScreenOverlay(_ClickThroughWindow):
         r = float(self.cfg["marker_radius"]) + 1
         p.setFont(QFont("Segoe UI", 9, QFont.DemiBold))
         dx, dy = -float(self._ox), -float(self._oy)
-        mdx, mdy = dx + self._drag_dx, dy + self._drag_dy
         clip = None
         if st.clip:
             clip = QPainterPath()
             x0, y0, x1, y1 = st.clip
             clip.addRect(QRectF(x0 + dx, y0 + dy, x1 - x0, y1 - y0))
         if st.zones:  # fresh water, kept inside the map window
-            draw_zones(p, st.zones, mdx, mdy, clip=clip)
+            draw_zones(p, st.zones, dx, dy, clip=clip)
         p.save()
-        if clip is not None:  # keep dragged markers inside the map window frame
+        if clip is not None:
             p.setClipPath(clip)
         # Always-on layers (fish...) first, smaller and fainter: there can be hundreds on the big map.
         for m in st.markers:
             if m.style:
-                draw_marker(p, m.x + mdx, m.y + mdy, m, r * 0.8, self.cfg["default_marker_color"], False, alpha=175)
-        draw_names(p, st.markers, mdx, mdy, r * 0.8)
+                draw_marker(p, m.x + dx, m.y + dy, m, r * 0.8, self.cfg["default_marker_color"], False, alpha=175)
+        draw_names(p, st.markers, dx, dy, r * 0.8)
         for m in st.markers:
             if not m.style:
-                draw_marker(p, m.x + mdx, m.y + mdy, m, r, self.cfg["default_marker_color"], self.cfg["show_labels"])
+                draw_marker(p, m.x + dx, m.y + dy, m, r, self.cfg["default_marker_color"], self.cfg["show_labels"])
         p.restore()
         legend = list(st.legend) if self.cfg.get("show_legend") else []
         if legend or self.notes:
