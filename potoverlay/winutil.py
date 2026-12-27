@@ -24,6 +24,28 @@ user32.SetWindowDisplayAffinity.argtypes = [wintypes.HWND, wintypes.DWORD]
 user32.RegisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.UINT, wintypes.UINT]
 user32.GetMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT]
 user32.PostThreadMessageW.argtypes = [wintypes.DWORD, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
+user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+user32.GetAsyncKeyState.restype = ctypes.c_short
+
+VK_LBUTTON, VK_RBUTTON = 0x01, 0x02
+
+
+def cursor_pos() -> tuple[int, int] | None:
+    """Current mouse cursor position in physical screen pixels."""
+    pt = wintypes.POINT()
+    if not user32.GetCursorPos(ctypes.byref(pt)):
+        return None
+    return int(pt.x), int(pt.y)
+
+
+def mouse_drag_button() -> int:
+    """Which drag mouse button is currently held: 1 (left), 2 (right), or 0 (neither)."""
+    if user32.GetAsyncKeyState(VK_LBUTTON) & 0x8000:
+        return VK_LBUTTON
+    if user32.GetAsyncKeyState(VK_RBUTTON) & 0x8000:
+        return VK_RBUTTON
+    return 0
 
 
 def foreground_title() -> str:

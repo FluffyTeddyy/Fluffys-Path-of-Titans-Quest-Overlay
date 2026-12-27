@@ -85,6 +85,69 @@ def main() -> int:
         markers = layout_view_markers(view, loc, [("q", "#fff", pts, None)], W, H)
         check(f"{name}: markers clipped to the screen", len(markers) == len(pts), f"{len(markers)}/{len(pts)}")
 
+    print("fast frame-to-frame tracking (pan, fast drag, zoom, viewport crop)")
+    det.reset_viewport()
+    z0, c0 = 0.8, (1700.0, 1500.0)
+    img0, _, _ = fake_map_screen(full, z0, c0)
+    v0 = det.detect(loc, img0)
+    check("anchor frame detected", v0 is not None, det.reason)
+    if v0 is not None:
+        vp = det.viewport_region()
+        check("viewport_region available", vp is not None, str(vp))
+        rng = np.random.default_rng(7)
+        pts = np.column_stack([rng.uniform(1100, 2300, 40), rng.uniform(1000, 2100, 40)])
+        times_ms = []
+        max_drag_err = 0.0
+        # 10 consecutive drag frames: ~40 screen px/frame (~400 px total), cropped to viewport.
+        cx, cy = c0
+        for step in range(1, 11):
+            cx -= 50.0   # panning map right by 40 screen px per frame (50 * 0.8)
+            cy += 25.0   # panning map up by 20 screen px per frame
+            img_s, zs, offs = fake_map_screen(full, z0, (cx, cy))
+            crop = img_s[vp["y"]:vp["y"] + vp["h"], vp["x"]:vp["x"] + vp["w"]]
+            t = time.perf_counter()
+            vs = det.track(loc, crop, (vp["x"], vp["y"]))
+            times_ms.append(1000 * (time.perf_counter() - t))
+            if vs is None:
+                max_drag_err = 999.0
+                break
+            err = float(np.hypot(*(loc.full_to_minimap(vs.fix, pts) - (pts * zs + offs)).T).max())
+            max_drag_err = max(max_drag_err, err)
+        avg_ms = sum(times_ms) / max(1, len(times_ms))
+        check("10-frame drag (400px total) stays within 4 px", max_drag_err < 4.0,
+              f"max err {max_drag_err:.2f}px, avg {avg_ms:.1f} ms/frame")
+        check("fast drag is much faster than SIFT (< 15 ms/frame)", avg_ms < 15.0, f"{avg_ms:.1f} ms")
+
+        # Single-frame fast flick (120 screen px in one frame).
+        cx -= 150.0
+        img_f, zf, offf = fake_map_screen(full, z0, (cx, cy))
+        crop_f = img_f[vp["y"]:vp["y"] + vp["h"], vp["x"]:vp["x"] + vp["w"]]
+        vf = det.track(loc, crop_f, (vp["x"], vp["y"]))
+        err_f = (float(np.hypot(*(loc.full_to_minimap(vf.fix, pts) - (pts * zf + offf)).T).max())
+                 if vf is not None else 999.0)
+        check("fast flick (120px in 1 frame) tracked within 4 px", err_f < 4.0, f"max err {err_f:.2f}px")
+
+        # 5-step zoom in (0.8 -> 1.25).
+        max_zoom_err = 0.0
+        z_cur = z0
+        for _ in range(5):
+            z_cur *= 1.09
+            img_z, zz, offz = fake_map_screen(full, z_cur, (cx, cy))
+            crop_z = img_z[vp["y"]:vp["y"] + vp["h"], vp["x"]:vp["x"] + vp["w"]]
+            vz = det.track(loc, crop_z, (vp["x"], vp["y"]))
+            if vz is None:
+                max_zoom_err = 999.0
+                break
+            err = float(np.hypot(*(loc.full_to_minimap(vz.fix, pts) - (pts * zz + offz)).T).max())
+            max_zoom_err = max(max_zoom_err, err)
+        check("5-step zoom stays within 5 px", max_zoom_err < 5.0, f"max err {max_zoom_err:.2f}px")
+
+        # Gameplay screenshot must NOT track as a map frame.
+        gp = imread_any(Path(__file__).parent / "fixtures" / "gameplay_cedrus_forest.png")
+        crop_gp = gp[vp["y"]:vp["y"] + vp["h"], vp["x"]:vp["x"] + vp["w"]]
+        check("gameplay frame rejected by track()", det.track(loc, crop_gp, (vp["x"], vp["y"])) is None)
+        det.reset_viewport()
+
     real = Path(__file__).parent / "fixtures" / "mapscreen_riparia.png"
     if real.exists():
         print("real in-game map screen (map window, half the minimap still visible)")

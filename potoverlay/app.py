@@ -40,7 +40,8 @@ from .panel import ControlPanel  # noqa: E402
 from .quests import HOARD_KEY, NEST_KEY, ActiveQuestTracker, Quest, QuestDB, objective_id  # noqa: E402
 from .questlog import QuestLog  # noqa: E402
 from .updates import UpdateChecker  # noqa: E402
-from .winutil import GlobalHotkey, game_in_view, game_is_focused, region_points  # noqa: E402
+from .winutil import (GlobalHotkey, cursor_pos, game_in_view, game_is_focused,  # noqa: E402
+                      mouse_drag_button, region_points)
 
 try:  # extras kept on this PC only: git-ignored, never in a release, nothing happens without it
     from . import local_extras  # noqa: E402
@@ -61,6 +62,7 @@ def load_db(map_name: str) -> QuestDB:
 STILL_REUSE_S = 0.5  # standing still: reuse a minimap match for at most this long
 MAP_PATCH = 200  # px: the patch of the in-game map that tells whether it was panned or zoomed
 MAP_STILL_PERIOD_S = 1 / 30  # in-game map open and still: how often to check it's still open
+MAP_REANCHOR_S = 2.5  # max time between SIFT anchor frames during a continuous map drag
 
 
 def _center_patch(viewport, mon: dict) -> dict:
@@ -225,7 +227,8 @@ class TrackerWorker(QThread):
         water = [(freshwater.LABEL, freshwater.COLOR, "zone")] if getattr(self, "_fresh", None) else []
         return sorted(colors.items()) + layer_legend(self._shown_layers()) + water
 
-    def _emit_view(self, view, locator: MapLocator, db: QuestDB, index: dict, player, mon: dict) -> None:
+    def _emit_view(self, view, locator: MapLocator, db: QuestDB, index: dict, player, mon: dict,
+                   drag_anchor: tuple[int, int, int, float] | None = None) -> None:
         """Markers for the in-game map screen, in screen pixels."""
         if player is None:  # never saw the minimap: use the middle of the visible map instead
             player = locator.work_to_full(view.fix.apply([[mon["width"] / 2, mon["height"] / 2]]))[0]
@@ -248,7 +251,7 @@ class TrackerWorker(QThread):
         vx1, vy1 = min(float(mon["width"]), view.viewport[2]), min(float(mon["height"]), view.viewport[3])
         zones = self._zones(lambda pts: locator.full_to_minimap(view.fix, pts), vx0, vy0, vx1, vy1)
         self.view_ready.emit(OverlayState(True, True, markers, "", legend, (vx0 + 10, vy0 + 10),
-                                          zones=zones, clip=(vx0, vy0, vx1, vy1)))
+                                          zones=zones, clip=(vx0, vy0, vx1, vy1), drag_anchor=drag_anchor))
 
     def _make_locator(self, name: str) -> MapLocator:
         path = C.map_image_path(name)
@@ -298,6 +301,9 @@ class TrackerWorker(QThread):
         # Same for the in-game map window: a patch in its middle tells whether it was panned.
         map_still = StillMinimap(np.full((MAP_PATCH, MAP_PATCH), 255, np.uint8))
         last_view = None  # (view, when found, patch region)
+        last_anchor_t = 0.0  # when SIFT last anchored the in-game map view
+        prev_drag: tuple[int, int, int] | None = None  # (cursor_x, cursor_y, button) at last map capture
+        drag_gain = 0.0  # confirmed map-px per mouse-px while dragging (0 = not mouse-dragging)
         errors = 0  # frames that failed (logged, then tracking carries on)
         while not self._stop:
             try:
@@ -320,6 +326,9 @@ class TrackerWorker(QThread):
                     self.state_ready.emit(OverlayState(False))
                     if on_map_screen:
                         on_map_screen = False
+                        detector.reset_viewport()
+                        last_view = prev_drag = None
+                        drag_gain = 0.0
                         self._leave_map_screen()
                     _sleep_until(t0 + 0.3, lambda: self._stop)
                     continue
@@ -328,43 +337,96 @@ class TrackerWorker(QThread):
                 if on_map_screen:
                     locator = maps.locator(maps.active)
                     view = None
+                    tracked = False
                     # The map sitting still (not panned or zoomed): only look at the title bar (is it
                     # still open?) and a patch in the middle of the map (did it move?), in one small
                     # capture, ~30 times a second. Closing then hides the markers within a frame or two.
-                    if probe_learned and last_view is not None and time.perf_counter() - last_view[1] < STILL_REUSE_S:
+                    if (probe_learned and last_view is not None and detector.track_steps == 0
+                            and time.perf_counter() - last_view[1] < STILL_REUSE_S):
                         strip_img, patch = grab.grab_many([probe.region, last_view[2]])
                         s = probe.score_image(strip_img)
                         if s is not None and s < probe.CLOSED:
                             view_misses = 99  # the window's title bar is gone: closed
                         elif map_still.same(patch):
+                            prev_drag = None
+                            drag_gain = 0.0
                             _sleep_until(t0 + MAP_STILL_PERIOD_S, lambda: self._stop)
                             continue
+                    cap_img = None
+                    cap_off = (0, 0)
+                    cap_btn = mouse_drag_button()
+                    cap_cur = cursor_pos() if cap_btn else None
                     if view_misses < 99:
-                        screen = grab.grab()  # one capture; the title-bar strip is cut from it
+                        vp_region = detector.viewport_region() if probe_learned else None
+                        if vp_region is not None:
+                            strip_img, cap_img = grab.grab_many([probe.region, vp_region])
+                            cap_off = (vp_region["x"], vp_region["y"])
+                        else:
+                            cap_img = grab.grab()  # full screen until title bar is learned
+                            strip_img = probe.crop(cap_img) if probe_learned else None
                         t_cap = time.perf_counter()
-                        s = probe.score_image(probe.crop(screen)) if probe_learned else None
+                        s = probe.score_image(strip_img) if probe_learned else None
                         if s is not None and s < probe.CLOSED:
                             view_misses = 99  # the window's title bar is gone: closed, no need to wait
-                        else:
-                            view = detector.detect(locator, screen) if locator else None
+                        elif locator:
+                            if t_cap - last_anchor_t < MAP_REANCHOR_S:
+                                view = detector.track(locator, cap_img, cap_off)
+                                tracked = view is not None
+                            # Re-anchor with SIFT if fast tracking missed, enough time passed, or
+                            # the user just finished dragging (sub-pixel snap at rest).
+                            if view is None or (tracked and detector.track_steps > 1
+                                                and detector.last_motion_px < 0.75 and cap_btn == 0):
+                                anchored = detector.detect(locator, cap_img, cap_off)
+                                if anchored is not None:
+                                    view = anchored
+                                    tracked = False
+                                    last_anchor_t = time.perf_counter()
+                        mode = "tracked" if tracked else ("map found" if view is not None else "map NOT found")
                         self._mlog(f"map open: capture {(t_cap - t0) * 1000:.0f} ms, title bar "
                                    + ("not learned" if s is None else f"{s:.2f}")
-                                   + (", map found" if view is not None else ", map NOT found")
-                                   + f", frame took {(time.perf_counter() - t0) * 1000:.0f} ms")
+                                   + f", {mode}, frame took {(time.perf_counter() - t0) * 1000:.0f} ms")
                     else:
                         self._mlog(f"map still: title bar {s:.2f}, closed")
                     if view is not None:
                         view_misses = 0
                         view_frames += 1
-                        self._emit_view(view, locator, db, index, last_player, mon)
+                        # Calibrate mouse-drag gain whenever a pure pan matches the held mouse drag.
+                        if cap_btn and cap_cur is not None:
+                            if tracked and prev_drag is not None and prev_drag[2] == cap_btn:
+                                mdx, mdy = cap_cur[0] - prev_drag[0], cap_cur[1] - prev_drag[1]
+                                md = math.hypot(mdx, mdy)
+                                pdx, pdy = detector.last_pan_px
+                                pd = math.hypot(pdx, pdy)
+                                if abs(detector.last_scale_step - 1.0) >= 0.015:
+                                    drag_gain = 0.0
+                                elif md >= 3.0 and pd >= 2.0:
+                                    cos = (mdx * pdx + mdy * pdy) / (md * pd)
+                                    ratio = pd / md
+                                    if cos > 0.85 and 0.25 <= ratio <= 3.0:
+                                        drag_gain = ratio if drag_gain <= 0.0 else 0.7 * drag_gain + 0.3 * ratio
+                                    else:
+                                        drag_gain = 0.0
+                                elif md >= 8.0 and pd < 1.5:
+                                    drag_gain = 0.0
+                            prev_drag = (cap_cur[0], cap_cur[1], cap_btn)
+                        else:
+                            prev_drag = None
+                            drag_gain = 0.0
+                        drag_anchor = ((cap_cur[0], cap_cur[1], cap_btn, drag_gain)
+                                       if cap_btn and cap_cur is not None and drag_gain > 0.0 else None)
+                        self._emit_view(view, locator, db, index, last_player, mon, drag_anchor=drag_anchor)
                         patch_r = _center_patch(view.viewport, mon)
-                        map_still.remember(screen[patch_r["y"]:patch_r["y"] + patch_r["h"],
-                                                  patch_r["x"]:patch_r["x"] + patch_r["w"]])
+                        px, py = patch_r["x"] - cap_off[0], patch_r["y"] - cap_off[1]
+                        if (cap_img is not None and px >= 0 and py >= 0
+                                and px + patch_r["w"] <= cap_img.shape[1]
+                                and py + patch_r["h"] <= cap_img.shape[0]):
+                            map_still.remember(cap_img[py:py + patch_r["h"], px:px + patch_r["w"]])
                         last_view = (view, time.perf_counter(), patch_r)
-                        if not probe_learned and view_frames >= 3:  # viewport has settled by now
-                            probe_learned = probe.learn(screen, view.viewport)
+                        if not probe_learned and view_frames >= 3 and cap_img is not None and cap_off == (0, 0):
+                            probe_learned = probe.learn(cap_img, view.viewport)
                     else:
-                        last_view = None
+                        last_view = prev_drag = None
+                        drag_gain = 0.0
                         view_misses += 1
                         # Hide straight away so stale markers never hang around; give the matcher one
                         # more try before leaving map mode (a single frame can fail mid-zoom).
@@ -381,7 +443,9 @@ class TrackerWorker(QThread):
                             if locator:
                                 locator.reset()
                     busy = time.perf_counter() - t0
-                    _sleep_until(t0 + max(1.0 / max(1.0, float(cfg["map_screen_fps"])), busy), lambda: self._stop)
+                    base_fps = max(1.0, float(cfg["map_screen_fps"]))
+                    fps = min(120.0, max(base_fps * 6.0, 60.0)) if tracked else base_fps
+                    _sleep_until(t0 + max(1.0 / fps, busy), lambda: self._stop)
                     continue
                 if maps.locator(maps.active) is None and not maps.auto:
                     err = maps.errors.get(maps.active, "no map selected")
@@ -505,7 +569,9 @@ class TrackerWorker(QThread):
                                + f", took {(time.perf_counter() - now) * 1000:.0f} ms")
                     if view is not None:
                         on_map_screen, view_misses, smooth = True, 0, None
-                        last_fix = last_view = None
+                        last_fix = last_view = prev_drag = None
+                        drag_gain = 0.0
+                        last_anchor_t = time.perf_counter()
                         view_frames = 1
                         # Found via the title bar: it's confirmed. Found another way: (re)learn it.
                         probe_learned = title_bar
@@ -527,7 +593,8 @@ class TrackerWorker(QThread):
                     detector.reset_viewport()
                     self.map_screen.emit(False)
                 self.view_ready.emit(OverlayState(False))
-                smooth = last_fix = last_view = None
+                smooth = last_fix = last_view = prev_drag = None
+                drag_gain = 0.0
                 _sleep_until(time.perf_counter() + 1.0, lambda: self._stop)
         grab.close()
 

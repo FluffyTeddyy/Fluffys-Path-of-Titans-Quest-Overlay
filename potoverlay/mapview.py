@@ -51,8 +51,35 @@ class MapScreenDetector:
         self._rot = 0
         self._viewport: tuple[float, float, float, float] | None = None
         self.viewport_margin = 12.0
+        # State for fast frame-to-frame tracking (track()) between SIFT anchors.
+        self._last_view: MapView | None = None
+        self._last_gray: np.ndarray | None = None
+        self._track_scale = 1.0
+        self._track_origin = (0.0, 0.0)
+        self.track_steps = 0      # consecutive fast-tracked frames since the last SIFT match
+        self.last_motion_px = 0.0  # screen-px shift on the last track() step
+        self.last_pan_px = (0.0, 0.0)  # (dx, dy) screen-px map pan at viewport centre on last track()
+        self.last_scale_step = 1.0     # scale ratio on last track() (1.0 = pure pan)
 
-    def detect(self, locator: MapLocator, screen_bgr: np.ndarray) -> MapView | None:
+    @property
+    def viewport(self) -> tuple[float, float, float, float] | None:
+        return self._viewport
+
+    def viewport_region(self, margin: int = 16) -> dict | None:
+        """Screen capture box covering the map window (with a small margin), or None if unknown."""
+        if self._viewport is None:
+            return None
+        vx0, vy0, vx1, vy1 = self._viewport
+        x0 = max(0, int(vx0) - margin)
+        y0 = max(0, int(vy0) - margin)
+        x1 = min(self.w, int(vx1) + margin)
+        y1 = min(self.h, int(vy1) + margin)
+        if x1 - x0 < 32 or y1 - y0 < 32:
+            return None
+        return {"x": x0, "y": y0, "w": x1 - x0, "h": y1 - y0}
+
+    def detect(self, locator: MapLocator, screen_bgr: np.ndarray,
+               offset: tuple[int, int] = (0, 0)) -> MapView | None:
         # Zoomed far in, the screen is much blurrier than the stored map; shrinking the screenshot
         # brings them back to a similar detail level. Try the size that worked last time first.
         others = [s for s in (self.scale, 0.3, 0.2) if s != self._good]
@@ -63,19 +90,21 @@ class MapScreenDetector:
         else:
             sizes = [self._good] + others
         for s in sizes:
-            view = self._detect_at(locator, screen_bgr, s)
+            view = self._detect_at(locator, screen_bgr, s, offset)
             if view is not None:
                 self._good = s
                 self._failed_once = False
+                self._remember_for_track(view, screen_bgr, offset)
                 return view
         self._failed_once = True
         return None
 
-    def _detect_at(self, locator: MapLocator, screen_bgr: np.ndarray, s: float) -> MapView | None:
+    def _detect_at(self, locator: MapLocator, screen_bgr: np.ndarray, s: float,
+                   offset: tuple[int, int] = (0, 0)) -> MapView | None:
         # While the map is open, only look inside its window (about half the screen): faster.
-        ox = oy = 0
+        ox, oy = offset
         img = screen_bgr
-        if self._viewport is not None:
+        if ox == 0 and oy == 0 and self._viewport is not None:
             vx0, vy0, vx1, vy1 = self._viewport
             ox, oy = max(0, int(vx0) - 16), max(0, int(vy0) - 16)
             x1, y1 = min(screen_bgr.shape[1], int(vx1) + 16), min(screen_bgr.shape[0], int(vy1) + 16)
@@ -114,7 +143,7 @@ class MapScreenDetector:
         # remembered while the map stays open) is the map window's viewport.
         m = self.viewport_margin
         box = (x0 - m, y0 - m, x1 + m, y1 + m)
-        if self._viewport is None:  # first frame of this session: find the window's real edges
+        if self._viewport is None and ox == 0 and oy == 0:  # first frame: find the window's real edges
             box = self._refine_viewport(locator, screen_bgr, view_fix, box)
         if self._viewport is not None:
             v = self._viewport
@@ -122,6 +151,142 @@ class MapScreenDetector:
         self._viewport = box
         self.reason = ""
         return MapView(view_fix, polygon, box)
+
+    def _crop_track_gray(self, img_bgr: np.ndarray, offset: tuple[int, int]) -> tuple[np.ndarray, float, tuple[float, float]] | None:
+        """Downscaled greyscale crop of the map viewport for fast optical-flow tracking."""
+        if self._viewport is None:
+            return None
+        ox, oy = offset
+        ih, iw = img_bgr.shape[:2]
+        vx0, vy0, vx1, vy1 = self._viewport
+        x0 = max(0, int(vx0) - ox)
+        y0 = max(0, int(vy0) - oy)
+        x1 = min(iw, int(vx1) - ox)
+        y1 = min(ih, int(vy1) - oy)
+        if x1 - x0 < 64 or y1 - y0 < 64:
+            return None
+        crop = img_bgr[y0:y1, x0:x1]
+        k = min(1.0, 480.0 / max(crop.shape[1], crop.shape[0]))
+        small = cv2.resize(crop, None, fx=k, fy=k, interpolation=cv2.INTER_LINEAR) if k < 1.0 else crop
+        gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+        return gray, k, (float(ox + x0), float(oy + y0))
+
+    def _remember_for_track(self, view: MapView, img_bgr: np.ndarray, offset: tuple[int, int]) -> None:
+        res = self._crop_track_gray(img_bgr, offset)
+        if res is None:
+            self._last_view = self._last_gray = None
+            self.track_steps = 0
+            return
+        self._last_gray, self._track_scale, self._track_origin = res
+        self._last_view = view
+        self.track_steps = 0
+        self.last_motion_px = 0.0
+        self.last_pan_px = (0.0, 0.0)
+        self.last_scale_step = 1.0
+
+    def track(self, locator: MapLocator, img_bgr: np.ndarray,
+              offset: tuple[int, int] = (0, 0)) -> MapView | None:
+        """Fast (~2-4 ms) frame-to-frame pan/zoom tracking using pyramidal Lucas-Kanade optical flow.
+        Returns None if tracking loses confidence so the caller can fall back to full SIFT detect()."""
+        if self._last_view is None or self._last_gray is None or self._viewport is None:
+            return None
+        res = self._crop_track_gray(img_bgr, offset)
+        if res is None:
+            return None
+        curr_gray, k, origin = res
+        if curr_gray.shape != self._last_gray.shape or origin != self._track_origin:
+            return None
+
+        gh, gw = curr_gray.shape
+        # Ignore a thin border strip so static window edges/scrollbars aren't tracked.
+        bx, by = max(4, int(gw * 0.05)), max(4, int(gh * 0.05))
+        mask = np.zeros((gh, gw), np.uint8)
+        mask[by:gh - by, bx:gw - bx] = 255
+        p0 = cv2.goodFeaturesToTrack(self._last_gray, maxCorners=80, qualityLevel=0.02,
+                                     minDistance=14, mask=mask, blockSize=7)
+        if p0 is None or len(p0) < 16:
+            return None
+
+        lk_params = dict(winSize=(17, 17), maxLevel=3,
+                         criteria=(cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 15, 0.03))
+        p1, st1, _ = cv2.calcOpticalFlowPyrLK(self._last_gray, curr_gray, p0, None, **lk_params)
+        if p1 is None or st1 is None:
+            return None
+        p0_back, st2, _ = cv2.calcOpticalFlowPyrLK(curr_gray, self._last_gray, p1, None, **lk_params)
+        if p0_back is None or st2 is None:
+            return None
+
+        fb_err = np.linalg.norm((p0 - p0_back).reshape(-1, 2), axis=1)
+        p1_xy = p1.reshape(-1, 2)
+        ok = ((st1.ravel() == 1) & (st2.ravel() == 1) & (fb_err < 1.5)
+              & (p1_xy[:, 0] >= 0) & (p1_xy[:, 0] < gw) & (p1_xy[:, 1] >= 0) & (p1_xy[:, 1] < gh))
+        if int(ok.sum()) < 16:
+            return None
+
+        prev_pts = p0.reshape(-1, 2)[ok]
+        curr_pts = p1_xy[ok]
+        # Map curr -> prev so RANSAC rejects static UI elements (zoom buttons, player icon, etc.).
+        M_step, inl = cv2.estimateAffinePartial2D(
+            curr_pts, prev_pts, method=cv2.RANSAC, ransacReprojThreshold=2.0, maxIters=200, confidence=0.99
+        )
+        if M_step is None or inl is None:
+            return None
+        inl_mask = inl.ravel().astype(bool)
+        n_inl = int(inl_mask.sum())
+        if n_inl < 12 or n_inl / len(curr_pts) < 0.35:
+            return None
+        angle = math.atan2(M_step[1, 0], M_step[0, 0])
+        if abs(angle) > math.radians(2.0):
+            return None
+
+        c_in, p_in = curr_pts[inl_mask], prev_pts[inl_mask]
+        span = c_in.max(axis=0) - c_in.min(axis=0)
+        if span[0] < gw * 0.25 or span[1] < gh * 0.25:
+            return None
+
+        # Zero-rotation least-squares refit: the in-game map never rotates, so clamp angle to 0.
+        cm, pm = c_in.mean(axis=0), p_in.mean(axis=0)
+        dc, dp = c_in - cm, p_in - pm
+        denom = float((dc * dc).sum())
+        s = float((dc * dp).sum() / denom) if denom > 1e-6 else 1.0
+        if not (0.65 <= s <= 1.55):
+            return None
+        if abs(s - 1.0) < 0.002:  # pure pan: avoid accumulating tiny scale drift
+            s = 1.0
+        t = pm - s * cm
+        err = np.linalg.norm((c_in * s + t) - p_in, axis=1)
+        if float(err.mean()) > 1.5:
+            return None
+
+        # Convert curr_gray -> prev_gray into curr_screen -> prev_screen.
+        ox, oy = origin
+        tx_scr = (1.0 - s) * ox + float(t[0]) / k
+        ty_scr = (1.0 - s) * oy + float(t[1]) / k
+        T = np.array([[s, 0.0, tx_scr], [0.0, s, ty_scr], [0.0, 0.0, 1.0]], np.float64)
+        new_M = self._last_view.fix.M @ T
+        new_scale = math.hypot(new_M[0, 0], new_M[1, 0])
+        if not (0.05 < new_scale < 20.0):
+            return None
+
+        # Screen-pixel shift at the viewport centre + corner shift from zoom.
+        vx0, vy0, vx1, vy1 = self._viewport
+        vcx, vcy = (vx0 + vx1) / 2.0, (vy0 + vy1) / 2.0
+        pan_x = -((s - 1.0) * vcx + tx_scr)
+        pan_y = -((s - 1.0) * vcy + ty_scr)
+        shift_c = math.hypot(pan_x, pan_y)
+        shift_z = abs(s - 1.0) * math.hypot(vx1 - vx0, vy1 - vy0) * 0.5
+        self.last_motion_px = shift_c + shift_z
+        self.last_pan_px = (pan_x, pan_y)
+        self.last_scale_step = s
+
+        new_fix = Fix(new_M, n_inl, len(curr_pts))
+        ww, wh = locator.work_size
+        polygon = new_fix.apply_inverse([[0, 0], [ww, 0], [ww, wh], [0, wh]])
+        view = MapView(new_fix, polygon, self._viewport)
+        self._last_gray = curr_gray
+        self._last_view = view
+        self.track_steps += 1
+        return view
 
     @staticmethod
     def _refine_viewport(locator: MapLocator, screen_bgr: np.ndarray, fix: Fix,
@@ -162,6 +327,12 @@ class MapScreenDetector:
     def reset_viewport(self) -> None:
         """Call when the map screen closes (it may open at a different size next time)."""
         self._viewport = None
+        self._last_view = None
+        self._last_gray = None
+        self.track_steps = 0
+        self.last_motion_px = 0.0
+        self.last_pan_px = (0.0, 0.0)
+        self.last_scale_step = 1.0
 
 
 class MapWindowProbe:

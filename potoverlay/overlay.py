@@ -11,7 +11,7 @@ from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, Q
 from PySide6.QtWidgets import QWidget
 
 from .markers import Marker, OverlayState
-from .winutil import exclude_from_capture
+from .winutil import cursor_pos, exclude_from_capture, mouse_drag_button
 
 PAD = 48  # space around the minimap for edge arrows, labels and status text
 LEGEND_W = 200  # extra space on the left for the quest legend
@@ -297,24 +297,89 @@ class Overlay(_ClickThroughWindow):
 
 
 class MapScreenOverlay(_ClickThroughWindow):
-    """Covers the whole monitor while the in-game map is open. Hidden the rest of the time, so a
-    full-screen window never sits over the game during normal play."""
+    """Covers the in-game map window while it is open. Hidden the rest of the time, so an overlay
+    window never sits over the game during normal play."""
 
     def __init__(self, cfg: dict, monitor: dict):
         super().__init__()
         self.cfg = cfg
+        self.monitor = monitor
         self.state = OverlayState()
         self.user_hidden = False
         self.notes: list[tuple] = []  # fish buff lines, added to the legend box
+        self._ox = 0
+        self._oy = 0
+        self._win_rect: tuple[int, int, int, int] | None = None
+        self._drag_dx = 0.0
+        self._drag_dy = 0.0
+        # 120 Hz mouse-follow timer: active only while a confirmed map drag is in progress.
+        self._drag_timer = QTimer(self)
+        self._drag_timer.setInterval(8)
+        self._drag_timer.timeout.connect(self._on_drag_tick)
         self.apply_geometry(cfg, monitor)
 
     def apply_geometry(self, cfg: dict, monitor: dict) -> None:
-        self.cfg = cfg
-        self.setGeometry(monitor["left"], monitor["top"], monitor["width"], monitor["height"])
+        self.cfg, self.monitor = cfg, monitor
+        self._ox = self._oy = 0
+        self._win_rect = (monitor["left"], monitor["top"], monitor["width"], monitor["height"])
+        self.setGeometry(*self._win_rect)
+
+    def _fit_viewport(self, clip: tuple[float, float, float, float] | None) -> bool:
+        """Size this window to the map viewport (with a small pad for edge markers) instead of the
+        whole monitor, cutting Windows layered-window upload cost roughly in half."""
+        m = self.monitor
+        if clip is not None:
+            pad = 16
+            ox = max(0, int(math.floor(clip[0])) - pad)
+            oy = max(0, int(math.floor(clip[1])) - pad)
+            x1 = min(m["width"], int(math.ceil(clip[2])) + pad)
+            y1 = min(m["height"], int(math.ceil(clip[3])) + pad)
+            if x1 - ox > 32 and y1 - oy > 32:
+                rect = (m["left"] + ox, m["top"] + oy, x1 - ox, y1 - oy)
+            else:
+                ox = oy = 0
+                rect = (m["left"], m["top"], m["width"], m["height"])
+        else:
+            ox = oy = 0
+            rect = (m["left"], m["top"], m["width"], m["height"])
+        if rect == self._win_rect:
+            return False
+        self._ox, self._oy, self._win_rect = ox, oy, rect
+        self.setGeometry(*rect)
+        return True
 
     def set_notes(self, notes: list[tuple]) -> None:
         self.notes = list(notes)
         if self.isVisible():
+            self.update()
+
+    def _update_drag_offset(self) -> bool:
+        """Shift markers by mouse movement since the last vision capture, cancelling capture lag."""
+        anchor = self.state.drag_anchor
+        if not self.state.visible or self.user_hidden or anchor is None:
+            self._drag_timer.stop()
+            if self._drag_dx != 0.0 or self._drag_dy != 0.0:
+                self._drag_dx = self._drag_dy = 0.0
+                return True
+            return False
+        ax, ay, btn, gain = anchor
+        if mouse_drag_button() != btn:
+            # Button released: freeze at the final cursor offset until the next vision frame arrives
+            # (avoiding a 1-frame jump backwards).
+            self._drag_timer.stop()
+            return False
+        cur = cursor_pos()
+        if cur is None:
+            return False
+        ndx = max(-250.0, min(250.0, (cur[0] - ax) * gain))
+        ndy = max(-250.0, min(250.0, (cur[1] - ay) * gain))
+        if abs(ndx - self._drag_dx) >= 0.5 or abs(ndy - self._drag_dy) >= 0.5:
+            self._drag_dx, self._drag_dy = ndx, ndy
+            return True
+        return False
+
+    def _on_drag_tick(self) -> None:
+        if self._update_drag_offset():
             self.update()
 
     def set_state(self, state: OverlayState) -> None:
@@ -331,10 +396,22 @@ class MapScreenOverlay(_ClickThroughWindow):
         last = getattr(self, "_painted", None)
         changed = (last is None or last[0] != kinds or last[1].shape != pos.shape
                    or float(np.max(np.abs(last[1] - pos))) >= 1.0)
-        if changed:
-            self._painted = (kinds, pos)
+        if state.visible and self._fit_viewport(state.clip):
+            changed = True
         self.state = state
         show = state.visible and not self.user_hidden
+        if show and state.drag_anchor is not None:
+            if self._update_drag_offset():
+                changed = True
+            if not self._drag_timer.isActive():
+                self._drag_timer.start()
+        else:
+            self._drag_timer.stop()
+            if self._drag_dx != 0.0 or self._drag_dy != 0.0:
+                self._drag_dx = self._drag_dy = 0.0
+                changed = True
+        if changed:
+            self._painted = (kinds, pos)
         if show and not self.isVisible():
             self.show()
         elif not show and self.isVisible():
@@ -350,21 +427,27 @@ class MapScreenOverlay(_ClickThroughWindow):
         p.setRenderHint(QPainter.Antialiasing)
         r = float(self.cfg["marker_radius"]) + 1
         p.setFont(QFont("Segoe UI", 9, QFont.DemiBold))
+        dx, dy = -float(self._ox), -float(self._oy)
+        mdx, mdy = dx + self._drag_dx, dy + self._drag_dy
+        clip = None
+        if st.clip:
+            clip = QPainterPath()
+            x0, y0, x1, y1 = st.clip
+            clip.addRect(QRectF(x0 + dx, y0 + dy, x1 - x0, y1 - y0))
         if st.zones:  # fresh water, kept inside the map window
-            clip = None
-            if st.clip:
-                clip = QPainterPath()
-                x0, y0, x1, y1 = st.clip
-                clip.addRect(QRectF(x0, y0, x1 - x0, y1 - y0))
-            draw_zones(p, st.zones, clip=clip)
+            draw_zones(p, st.zones, mdx, mdy, clip=clip)
+        p.save()
+        if clip is not None:  # keep dragged markers inside the map window frame
+            p.setClipPath(clip)
         # Always-on layers (fish...) first, smaller and fainter: there can be hundreds on the big map.
         for m in st.markers:
             if m.style:
-                draw_marker(p, m.x, m.y, m, r * 0.8, self.cfg["default_marker_color"], False, alpha=175)
-        draw_names(p, st.markers, 0.0, 0.0, r * 0.8)
+                draw_marker(p, m.x + mdx, m.y + mdy, m, r * 0.8, self.cfg["default_marker_color"], False, alpha=175)
+        draw_names(p, st.markers, mdx, mdy, r * 0.8)
         for m in st.markers:
             if not m.style:
-                draw_marker(p, m.x, m.y, m, r, self.cfg["default_marker_color"], self.cfg["show_labels"])
+                draw_marker(p, m.x + mdx, m.y + mdy, m, r, self.cfg["default_marker_color"], self.cfg["show_labels"])
+        p.restore()
         legend = list(st.legend) if self.cfg.get("show_legend") else []
         if legend or self.notes:
             # Small boxed legend in the map window's top-left corner; fish buffs at the bottom.
@@ -372,7 +455,10 @@ class MapScreenOverlay(_ClickThroughWindow):
             gap = 6 if legend and self.notes else 0
             box_w = max(fm.horizontalAdvance(e[0]) for e in legend + self.notes) + 44
             box_h = 18 * (len(legend) + len(self.notes)) + 12 + gap
-            x0, y0 = st.legend_pos or (24, self.height() - box_h - 24)
+            if st.legend_pos:
+                x0, y0 = st.legend_pos[0] + dx, st.legend_pos[1] + dy
+            else:
+                x0, y0 = 24.0, self.height() - box_h - 24.0
             p.setPen(Qt.NoPen)
             p.setBrush(QColor(0, 0, 0, 150))
             p.drawRoundedRect(QRectF(x0, y0, box_w, box_h), 6, 6)

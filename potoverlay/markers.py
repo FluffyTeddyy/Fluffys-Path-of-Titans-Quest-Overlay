@@ -34,6 +34,9 @@ class OverlayState:
     # and the rectangle to keep them in (map screen: the map window).
     zones: list = field(default_factory=list)
     clip: tuple[float, float, float, float] | None = None
+    # Active mouse drag on the in-game map: (cursor_x, cursor_y, button, map_px_per_mouse_px) at
+    # capture time, so MapScreenOverlay can shift markers at 120 Hz between vision frames.
+    drag_anchor: tuple[int, int, int, float] | None = None
 
 
 QUEST_PALETTE = ["#ffd23f", "#3fd2ff", "#ff6b6b", "#7cff6b", "#c77dff", "#ff9f40", "#ff5fd2", "#ffffff"]
