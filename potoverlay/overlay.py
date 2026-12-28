@@ -145,7 +145,7 @@ def draw_marker(p: QPainter, x: float, y: float, m: Marker, r: float, default_co
             _MARKER_CACHE[key] = hit
         img, half = hit
         p.drawImage(QPointF(x - half, y - half), img)
-        if label and not m.style and m.inside:
+        if label and not m.style:
             draw_text(p, QPointF(x + r + 3, y + 4), m.label, col)
         return
     # Offscreen edge arrow (rotated per marker)
@@ -397,20 +397,17 @@ class MapScreenOverlay(_ClickThroughWindow):
         """Size this window to the map viewport (with a small pad for edge markers) instead of the
         whole monitor, cutting Windows layered-window upload cost roughly in half."""
         m = self.monitor
+        ox = oy = 0
+        rect = (m["left"], m["top"], m["width"], m["height"])
         if clip is not None:
             pad = 16
-            ox = max(0, int(math.floor(clip[0])) - pad)
-            oy = max(0, int(math.floor(clip[1])) - pad)
-            x1 = min(m["width"], int(math.ceil(clip[2])) + pad)
-            y1 = min(m["height"], int(math.ceil(clip[3])) + pad)
-            if x1 - ox > 32 and y1 - oy > 32:
-                rect = (m["left"] + ox, m["top"] + oy, x1 - ox, y1 - oy)
-            else:
-                ox = oy = 0
-                rect = (m["left"], m["top"], m["width"], m["height"])
-        else:
-            ox = oy = 0
-            rect = (m["left"], m["top"], m["width"], m["height"])
+            cx0 = max(0, int(math.floor(clip[0])) - pad)
+            cy0 = max(0, int(math.floor(clip[1])) - pad)
+            cx1 = min(m["width"], int(math.ceil(clip[2])) + pad)
+            cy1 = min(m["height"], int(math.ceil(clip[3])) + pad)
+            if cx1 - cx0 > 32 and cy1 - cy0 > 32:
+                ox, oy = cx0, cy0
+                rect = (m["left"] + ox, m["top"] + oy, cx1 - ox, cy1 - oy)
         if rect == self._win_rect:
             return False
         self._ox, self._oy, self._win_rect = ox, oy, rect

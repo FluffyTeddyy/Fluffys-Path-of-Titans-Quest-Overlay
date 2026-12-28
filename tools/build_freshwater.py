@@ -560,7 +560,9 @@ def main(argv: list[str] | None = None) -> int:
             print("usage: python -m tools.build_freshwater --redraw <map> <its fresh water json from before "
                   "the picture was redrawn, e.g. from git show v1.2.7:data/freshwater/riparia.json>")
             return 2
-        m, ref = argv[1], json.loads(open(argv[2], encoding="utf-8-sig").read())
+        m = argv[1]
+        with open(argv[2], encoding="utf-8-sig") as f:
+            ref = json.load(f)
         _write(m, *redraw(m, ref))
         return 0
     for m in MAPS:

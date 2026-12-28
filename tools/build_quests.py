@@ -189,7 +189,8 @@ def build_map(map_name: str) -> int:
     # Only quests in Potservers' current list: a quest removed by a game patch may still have an
     # old downloaded file lying around.
     lst = RAW / "quests.json"
-    current = {q["id"] for q in json.loads(lst.read_text(encoding="utf-8"))["data"]} if lst.exists() else None
+    lst_data = json.loads(lst.read_text(encoding="utf-8")) if lst.exists() else None
+    current = {q["id"] for q in lst_data["data"]} if lst_data is not None else None
     for f in sorted((RAW / "quests").glob("*.json")):
         if current is not None and f.stem not in current:
             continue
@@ -206,7 +207,7 @@ def build_map(map_name: str) -> int:
     out = C.quest_file(map_name)
     existing = QuestDB.load(out, map_name)
     mine = [q for q in existing.quests if q.source != "potservers"]
-    stamp = json.loads(lst.read_text(encoding="utf-8"))["meta"].get("updated_at", "") if lst.exists() else ""
+    stamp = lst_data["meta"].get("updated_at", "") if lst_data is not None else ""
     db = QuestDB(map_name, mine + sorted(built.values(), key=lambda q: (q.poi, q.name)), attribution=ATTRIBUTION,
                  data_updated_at=stamp)
     db.save(out)

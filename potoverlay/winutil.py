@@ -32,12 +32,7 @@ user32.PostThreadMessageW.argtypes = [wintypes.DWORD, wintypes.UINT, wintypes.WP
 
 def foreground_title() -> str:
     hwnd = user32.GetForegroundWindow()
-    if not hwnd:
-        return ""
-    n = user32.GetWindowTextLengthW(hwnd)
-    buf = ctypes.create_unicode_buffer(n + 1)
-    user32.GetWindowTextW(hwnd, buf, n + 1)
-    return buf.value
+    return _title(hwnd) if hwnd else ""
 
 
 def game_is_focused(titles: list[str]) -> bool:

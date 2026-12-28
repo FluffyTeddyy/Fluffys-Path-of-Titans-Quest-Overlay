@@ -26,6 +26,11 @@ class MapView:
     viewport: tuple[float, float, float, float] = (0, 0, 1e9, 1e9)
 
 
+def _map_polygon(fix: Fix, locator: MapLocator) -> np.ndarray:
+    ww, wh = locator.work_size
+    return fix.apply_inverse([[0, 0], [ww, 0], [ww, wh], [0, wh]])
+
+
 class MapScreenDetector:
     """Decides whether the screen shows the in-game map, and where.
 
@@ -138,8 +143,7 @@ class MapScreenDetector:
             self.reason = f"rotated {math.degrees(angle):.1f} deg"
             return None
         view_fix = Fix(M, fix.inliers, fix.matches, src)
-        ww, wh = locator.work_size
-        polygon = view_fix.apply_inverse([[0, 0], [ww, 0], [ww, wh], [0, wh]])
+        polygon = _map_polygon(view_fix, locator)
         # Matched features sit all over the visible map, so their extent (a little wider, and
         # remembered while the map stays open) is the map window's viewport.
         m = self.viewport_margin
@@ -295,8 +299,7 @@ class MapScreenDetector:
         self.last_scale_step = s
 
         new_fix = Fix(new_M, n_inl, len(curr_pts))
-        ww, wh = locator.work_size
-        polygon = new_fix.apply_inverse([[0, 0], [ww, 0], [ww, wh], [0, wh]])
+        polygon = _map_polygon(new_fix, locator)
         view = MapView(new_fix, polygon, self._viewport)
         self._last_gray = curr_gray
         self._last_view = view
@@ -425,9 +428,7 @@ def shift_view(view: MapView, locator: MapLocator, dx: float, dy: float) -> MapV
     M = view.fix.M.copy()
     M[:, 2] -= M[:, :2] @ np.array([dx, dy], np.float64)
     fix = Fix(M, view.fix.inliers, view.fix.matches)
-    ww, wh = locator.work_size
-    polygon = fix.apply_inverse([[0, 0], [ww, 0], [ww, wh], [0, wh]])
-    return MapView(fix, polygon, view.viewport)
+    return MapView(fix, _map_polygon(fix, locator), view.viewport)
 
 
 def layout_view_layer(view: MapView, locator: MapLocator, points, screen_w: int, screen_h: int,

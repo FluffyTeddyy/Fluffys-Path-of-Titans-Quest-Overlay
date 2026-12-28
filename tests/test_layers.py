@@ -233,7 +233,7 @@ def test_hud_objectives_and_hoard() -> None:
     (chanterelles done), and the Hoard: Scavenger event above it, read as noisily as it was."""
     print("only the HUD's objectives get markers; Hoard event")
     from potoverlay.app import TrackerWorker, pick_labeled
-    from potoverlay.quests import HOARD_KEY, ActiveQuestTracker, QuestDB, is_hoard_key
+    from potoverlay.quests import ActiveQuestTracker, QuestDB, is_hoard_key
 
     db = QuestDB.load(C.quest_file("riparia"), "riparia")
     reads = [

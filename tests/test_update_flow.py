@@ -159,7 +159,6 @@ def main() -> int:
             warns: list[tuple[str, str]] = []
             app._warn = lambda title, text: warns.append((title, text))
             restarts = [0]
-            real_restart = app.restart
             app.restart = lambda: restarts.__setitem__(0, restarts[0] + 1)
 
             # run_tool surfaces non-zero exit with captured stderr/stdout and restarts once.

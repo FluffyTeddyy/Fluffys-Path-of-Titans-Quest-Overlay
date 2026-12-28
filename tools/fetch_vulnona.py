@@ -15,6 +15,7 @@ import urllib.parse
 import urllib.request
 
 from potoverlay import config as C
+from tools.fetch_potservers import save
 
 BASE = "https://vulnona.com/game/map/map/{name}/data_1.txt"
 ALLOWED_HOST = "vulnona.com"
@@ -47,9 +48,7 @@ def main() -> int:
         if len(data) > MAX_DATA_BYTES:
             raise ValueError(f"response too large from {url!r}")
         dst = RAW / f"{ours}.txt"
-        tmp = dst.with_suffix(".txt.part")
-        tmp.write_bytes(data)
-        tmp.replace(dst)
+        save(dst, data)
         print(f"[{ours}] {len(data) / 1024:.0f} KB")
     from tools import build_freshwater
     return build_freshwater.main()

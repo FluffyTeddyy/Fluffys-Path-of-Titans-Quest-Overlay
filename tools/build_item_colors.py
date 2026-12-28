@@ -22,9 +22,8 @@ import cv2
 import numpy as np
 
 from potoverlay import config as C
-from tools.fetch_potservers import _OPENER, _SAFE_ID, check_url
+from tools.fetch_potservers import _OPENER, _SAFE_ID, HEADERS, check_url, save
 
-HEADERS = {"User-Agent": "pot-quest-overlay/0.1 (personal minimap overlay)"}
 ICONS = C.CACHE_DIR / "item_icons"
 OUT = C.DATA_DIR / "item_colors.json"
 MAX_ICON_BYTES = 10 * 1024 * 1024
@@ -182,9 +181,7 @@ def icon(kind: str, url: str) -> np.ndarray | None:
             raw = r.read(MAX_ICON_BYTES + 1)
         if len(raw) > MAX_ICON_BYTES:
             raise ValueError(f"icon too large: {url!r}")
-        tmp = path.with_suffix(".png.part")
-        tmp.write_bytes(raw)
-        tmp.replace(path)
+        save(path, raw)
     img = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
     if img is None:
         return None
@@ -206,8 +203,8 @@ def main_color(img: np.ndarray) -> tuple[int, int, int]:
         body = px
     lab = cv2.cvtColor(body.reshape(-1, 1, 3), cv2.COLOR_BGR2LAB).reshape(-1, 3).astype(np.float32)
     k = min(4, len(lab))
-    _, labels, centers = cv2.kmeans(lab, k, None, (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 50, 0.5),
-                                    5, cv2.KMEANS_PP_CENTERS)
+    _, labels, _ = cv2.kmeans(lab, k, None, (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 50, 0.5),
+                              5, cv2.KMEANS_PP_CENTERS)
     best, best_score = None, -1.0
     for i in range(k):
         members = body[labels.ravel() == i]

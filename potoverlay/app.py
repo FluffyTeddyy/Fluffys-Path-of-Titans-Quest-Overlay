@@ -39,7 +39,7 @@ from .markers import Marker, OverlayState, assign_colors, item_color, layout_lay
 from .overlay import MapScreenOverlay, Overlay  # noqa: E402
 from .panel import ControlPanel  # noqa: E402
 from .party import DEFAULT_RELAY_URL, PartyWorker, make_room_code, normalize_code, room_id  # noqa: E402
-from .quests import HOARD_KEY, NEST_KEY, ActiveQuestTracker, Quest, QuestDB, is_hoard_key, objective_id  # noqa: E402
+from .quests import NEST_KEY, ActiveQuestTracker, Quest, QuestDB, is_hoard_key, objective_id  # noqa: E402
 from .questlog import QuestLog  # noqa: E402
 from .updates import UpdateChecker  # noqa: E402
 from .winutil import GlobalHotkey, game_in_view, game_is_focused, region_points  # noqa: E402
@@ -370,6 +370,20 @@ class TrackerWorker(QThread):
         lead_xy = (0.0, 0.0)  # smoothly ramped 1-frame vblank lead in screen px
         view_smooth: np.ndarray | None = None  # gently smoothed display transform (never mutates tracker)
         errors = 0  # frames that failed (logged, then tracking carries on)
+
+        def clear_view_state() -> None:
+            nonlocal last_view, prev_vel, view_smooth, lead_xy, last_move_t
+            last_view = prev_vel = view_smooth = None
+            lead_xy = (0.0, 0.0)
+            last_move_t = 0.0
+
+        def exit_map_screen() -> None:
+            nonlocal on_map_screen
+            on_map_screen = False
+            detector.reset_viewport()
+            clear_view_state()
+            self._leave_map_screen()
+
         while not self._stop:
             try:
                 t0 = time.perf_counter()
@@ -393,22 +407,12 @@ class TrackerWorker(QThread):
                         self._load_layers(maps.active or self._map_name)
                         self._layers_dirty = False
                 if map_switched and on_map_screen:
-                    on_map_screen = False
-                    detector.reset_viewport()
-                    last_view = prev_vel = view_smooth = None
-                    lead_xy = (0.0, 0.0)
-                    last_move_t = 0.0
-                    self._leave_map_screen()
+                    exit_map_screen()
 
                 if not game_shown(cfg, mon, mm):
                     self.state_ready.emit(OverlayState(False))
                     if on_map_screen:
-                        on_map_screen = False
-                        detector.reset_viewport()
-                        last_view = prev_vel = view_smooth = None
-                        lead_xy = (0.0, 0.0)
-                        last_move_t = 0.0
-                        self._leave_map_screen()
+                        exit_map_screen()
                     _sleep_until(t0 + 0.3, lambda: self._stop)
                     continue
 
@@ -568,9 +572,7 @@ class TrackerWorker(QThread):
                         if not probe_learned and view_frames >= 3 and cap_img is not None and cap_off == (0, 0):
                             probe_learned = probe.learn(cap_img, view.viewport)
                     else:
-                        last_view = prev_vel = view_smooth = None
-                        lead_xy = (0.0, 0.0)
-                        last_move_t = 0.0
+                        clear_view_state()
                         view_misses += 1
                         # Hide straight away so stale markers never hang around; give the matcher one
                         # more try before leaving map mode (a single frame can fail mid-zoom).
@@ -579,11 +581,9 @@ class TrackerWorker(QThread):
                         if view_misses >= 2:  # map closed
                             self._mlog("left map mode (" + ("title bar gone" if view_misses >= 99 else "no match twice")
                                        + "), minimap markers back")
-                            on_map_screen = False
-                            detector.reset_viewport()
                             inlier_hist.clear()
                             last_probe = time.perf_counter()
-                            self._leave_map_screen()
+                            exit_map_screen()
                             if locator:
                                 locator.reset()
                     if not (tracked and getattr(grab, "dxgi_active", False)):
@@ -719,9 +719,8 @@ class TrackerWorker(QThread):
                                + f", took {(time.perf_counter() - now) * 1000:.0f} ms")
                     if view is not None:
                         on_map_screen, view_misses, smooth = True, 0, None
-                        last_fix = last_view = prev_vel = view_smooth = None
-                        lead_xy = (0.0, 0.0)
-                        last_move_t = 0.0
+                        last_fix = None
+                        clear_view_state()
                         last_anchor_t = time.perf_counter()
                         view_frames = 1
                         # Found via the title bar: it's confirmed. Found another way: (re)learn it.
@@ -744,9 +743,8 @@ class TrackerWorker(QThread):
                     detector.reset_viewport()
                     self.map_screen.emit(False)
                 self.view_ready.emit(OverlayState(False))
-                smooth = last_fix = last_view = prev_vel = view_smooth = None
-                lead_xy = (0.0, 0.0)
-                last_move_t = 0.0
+                smooth = last_fix = None
+                clear_view_state()
                 _sleep_until(time.perf_counter() + 1.0, lambda: self._stop)
 
 
@@ -1531,15 +1529,13 @@ class App:
         self.cfg["map_fade_on_move"] = bool(on)
         self._save_cfg_key("map_fade_on_move", bool(on))
         self.map_overlay.sync_fade_cfg()
-        if self.panel:
-            self.panel.sync()
+        self._sync_panel()
 
     def set_map_fade_speed(self, speed: str) -> None:
         self.cfg["map_fade_speed"] = speed
         self._save_cfg_key("map_fade_speed", speed)
         self.map_overlay.sync_fade_cfg()
-        if self.panel:
-            self.panel.sync()
+        self._sync_panel()
 
     # ----- party position sharing -----
     def _party_relay_url(self) -> str:
@@ -1576,8 +1572,7 @@ class App:
         pw.status_changed.connect(lambda s, w=pw: self._on_party_status(w, s))
         pw.finished.connect(lambda w=pw: self._on_party_ended(w))
         pw.start()
-        if self.panel:
-            self.panel.sync()
+        self._sync_panel()
         return True
 
     def leave_party(self, wait_ms: int = 0) -> None:
@@ -1585,18 +1580,15 @@ class App:
             w = self.party
             self.party = None
             w.stop()
-            if wait_ms > 0:
-                if not w.wait(wait_ms):
-                    self._stragglers = [t for t in self._stragglers if t.isRunning()] + [w]
-            elif w.isRunning():
+            still_running = (not w.wait(wait_ms)) if wait_ms > 0 else w.isRunning()
+            if still_running:
                 self._stragglers = [t for t in self._stragglers if t.isRunning()] + [w]
         self.party_code = ""
         self.party_members = []
         self.party_status = "Not in a party"
         if self.tracker is not None:
             self.tracker.set_party_members([])
-        if self.panel:
-            self.panel.sync()
+        self._sync_panel()
 
     def _on_party_ended(self, w: PartyWorker) -> None:
         if w is not self.party or self._shutting_down:
@@ -1606,8 +1598,7 @@ class App:
         self.party_members = []
         if self.tracker is not None:
             self.tracker.set_party_members([])
-        if self.panel:
-            self.panel.sync()
+        self._sync_panel()
 
     def _on_party_members(self, w: PartyWorker, members: list) -> None:
         if w is not self.party:
@@ -1952,9 +1943,7 @@ def main() -> int:
     if C.FROZEN and exe_update.update_on_start(APP, cfg, C.app_version(), args):
         return 0  # the new version takes over
     # OpenCV uses every core by default; the game needs them more than we do.
-    import cv2
-
-    cv2.setNumThreads(int(cfg["cpu_threads"]))
+    cv2.setNumThreads(max(1, int(cfg["cpu_threads"])))
     if not C.list_maps() and not download_maps():
         return 2  # explained already: the launcher shows nothing more
     from tools import fetch_potservers

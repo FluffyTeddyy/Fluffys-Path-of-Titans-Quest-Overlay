@@ -66,14 +66,16 @@ def find_launcher() -> Path | None:
             continue
         for sub in subs:
             vals = dict((name, val) for name, val, _ in _reg_values(root, f"{base}\\{sub}"))
-            if str(vals.get("DisplayName", "")).lower().startswith("alderon games launcher"):
-                for key in ("DisplayIcon", "InstallLocation"):
-                    v = str(vals.get(key) or "")
-                    exe = _exe_from(v) if key == "DisplayIcon" else (
-                        Path(v) / "Alderon Games Launcher.exe" if v and (Path(v) / "Alderon Games Launcher.exe").exists()
-                        else None)
-                    if exe:
-                        return exe
+            if not str(vals.get("DisplayName", "")).lower().startswith("alderon games launcher"):
+                continue
+            exe = _exe_from(str(vals.get("DisplayIcon") or ""))
+            if exe:
+                return exe
+            loc = str(vals.get("InstallLocation") or "")
+            if loc:
+                cand = Path(loc) / "Alderon Games Launcher.exe"
+                if cand.exists():
+                    return cand
     # 2) The alderon-games:// link handler it registers.
     for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
         try:
