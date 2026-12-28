@@ -1,5 +1,9 @@
 import sys
 
-from .app import main
+from . import applog
+
+applog.setup()
+
+from .app import main  # noqa: E402
 
 sys.exit(main())

@@ -7,6 +7,7 @@ the room's active members in one round trip.
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import logging
 import math
@@ -81,6 +82,36 @@ def room_id(code: str) -> str:
 def pick_color(client_id: str) -> str:
     idx = int(hashlib.sha256(client_id.encode("utf-8")).hexdigest()[:8], 16) % len(PARTY_COLORS)
     return PARTY_COLORS[idx]
+
+
+def _friendly_error(exc: Exception) -> tuple[str, bool]:
+    """Turn a relay/network error into plain English plus whether retrying is pointless (fatal)."""
+    if isinstance(exc, urllib.error.HTTPError):
+        err_msg = ""
+        try:
+            body = exc.read(4096)
+            parsed = json.loads(body.decode("utf-8", "replace"))
+            if isinstance(parsed, dict):
+                err_msg = str(parsed.get("error") or "").strip().lower()
+        except Exception:
+            pass
+        finally:
+            try:
+                exc.close()
+            except Exception:
+                pass
+        if exc.code == 403 and "room full" in err_msg:
+            return "Room is full (16 players max).", True
+        if exc.code == 400 and "invalid room" in err_msg:
+            return "Invalid room code.", True
+        if exc.code == 403 and "forbidden" in err_msg:
+            return "Party session was rejected by the relay; try rejoining.", True
+        return f"Party relay returned HTTP {exc.code}.", False
+    if isinstance(exc, TimeoutError):
+        return "Party relay timed out — check your internet connection.", False
+    if isinstance(exc, urllib.error.URLError):
+        return "Cannot reach party relay — check your internet connection.", False
+    return str(exc) or "Connection error", False
 
 
 def check_relay_url(url: str) -> str:
@@ -160,6 +191,7 @@ class PartyWorker(QThread):
             return
         self.status_changed.emit(f"Connecting to {self.code}...")
         errors = 0
+        last_err = ""
         while not self._stop.is_set():
             t0 = time.perf_counter()
             pos = self._get_position()
@@ -189,6 +221,7 @@ class PartyWorker(QThread):
             try:
                 res = post_json(self._endpoint(), payload, timeout=5.0)
                 errors = 0
+                last_err = ""
                 now_m = time.monotonic()
                 others: list[PartyMember] = []
                 raw_members = res.get("members")
@@ -234,15 +267,21 @@ class PartyWorker(QThread):
                     self.status_changed.emit(f"Connected ({total} in room): {names}{extra}")
                 else:
                     self.status_changed.emit(f"Room {self.code} ready — waiting for friends to join")
-            except (urllib.error.URLError, TimeoutError, ValueError, TypeError, OSError) as e:
+            except (urllib.error.URLError, http.client.HTTPException, TimeoutError, ValueError, TypeError, OSError) as e:
                 if self._stop.is_set():
                     break
+                msg, fatal = _friendly_error(e)
                 errors += 1
-                if errors == 1:
-                    log.warning("Party sync failed: %s", e)
+                if msg != last_err:
+                    log.warning("Party sync failed: %s (%s)", msg, e)
+                    last_err = msg
+                if fatal:
+                    self.members_changed.emit([])
+                    self.status_changed.emit(msg)
+                    break
                 if errors >= 3:
                     self.members_changed.emit([])
-                self.status_changed.emit(f"Reconnecting... ({e})")
+                self.status_changed.emit(f"Reconnecting... {msg}")
 
             wait_s = MOVE_INTERVAL_S if moved else STILL_INTERVAL_S
             if errors:
@@ -251,10 +290,11 @@ class PartyWorker(QThread):
             if rem > 0:
                 self._stop.wait(rem)
 
-        # Best-effort clean leave so friends see us disappear right away.
-        try:
-            post_json(self._endpoint(), {"id": self.client_id, "token": self.client_token, "leave": True},
-                      timeout=1.5)
-        except Exception:
-            pass
+        # Best-effort clean leave so friends see us disappear right away (skip if relay is down).
+        if errors == 0:
+            try:
+                post_json(self._endpoint(), {"id": self.client_id, "token": self.client_token, "leave": True},
+                          timeout=1.5)
+            except Exception:
+                pass
         self.members_changed.emit([])

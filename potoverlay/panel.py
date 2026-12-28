@@ -6,6 +6,7 @@ only shows the state (App calls `sync` whenever something changes) and adds a li
 from __future__ import annotations
 
 import logging
+import time
 from functools import lru_cache
 
 import cv2
@@ -241,8 +242,9 @@ class OptionRow(QFrame):
         self.title = label(title, "h3")
         self.title.setStyleSheet("font-weight: 600;")
         text.addWidget(self.title)
-        if desc:
-            text.addWidget(label(desc, "small", wrap=True))
+        self.desc = label(desc, "small", wrap=True) if desc else None
+        if self.desc is not None:
+            text.addWidget(self.desc)
         lay.addLayout(text, 1)
         self.toggle = Toggle()
         self.toggle.toggled.connect(on_change)
@@ -393,6 +395,7 @@ class ControlPanel(QWidget):
         self._data_date = ("", 0.0)
         self._quest_key = None
         self._party_key = None
+        self._party_notice: tuple[str, float] | None = None
 
         root = QHBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -543,8 +546,7 @@ class ControlPanel(QWidget):
         t, tl = section("Tools", "Check what was read, or add your own quest markers.")
         row = QHBoxLayout()
         for text, fn in (("What did it read?", self.app.show_last_text),
-                         ("Open quest log", lambda: QDesktopServices.openUrl(
-                             QUrl.fromLocalFile(str(C.DATA_DIR / "quest_log.txt")))),
+                         ("Open quest log", self._open_quest_log),
                          ("Quest editor", lambda: self.app.run_tool("tools.quest_editor"))):
             b = QPushButton(text)
             b.clicked.connect(fn)
@@ -688,9 +690,24 @@ class ControlPanel(QWidget):
                                           icon=marker_icon("fish", "#4fc3ff")) for b in buffs}
         add_rows(self.buff_lay, self.buff_rows.values())
 
+    def _open_quest_log(self) -> None:
+        p = C.DATA_DIR / "quest_log.txt"
+        if not p.exists():
+            try:
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text("# Quest log — OCR quest changes appear here while Path of Titans is running.\n",
+                             encoding="utf-8")
+            except OSError as e:
+                self.app._warn("PoT Quest Overlay", f"Could not create {p.name}:\n{e}")
+                return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(p)))
+
     def _maps(self) -> QWidget:
         f9 = self._keys()[1]
-        scroll, lay = page("Map", f"The overlay finds which map you're on by itself. Changed server? Press {f9}.")
+        scroll, lay = page("Map", "")
+        self.map_subtitle = label(f"The overlay finds which map you're on by itself. Changed server? Press {f9}.",
+                                  "subtitle", wrap=True)
+        lay.addWidget(self.map_subtitle)
         c, cl = section()
         self.row_auto = OptionRow("Detect the map automatically", "At start, and when you press "
                                   f"{f9}, it checks your minimap against all maps.", self.app.set_auto_detect)
@@ -795,16 +812,21 @@ class ControlPanel(QWidget):
         code = self.app.create_party(self.party_name_edit.text())
         self.party_code_edit.setText(code)
         QApplication.clipboard().setText(code)
-        self.party_status_lbl.setText(f"Room {code} created (code copied to clipboard)")
+        msg = f"Room {code} created (code copied to clipboard)"
+        self._party_notice = (msg, time.monotonic() + 2.5)
+        self.party_status_lbl.setText(msg)
 
     def _join_party_clicked(self) -> None:
+        self._party_notice = None
         self.app.join_party(self.party_code_edit.text(), self.party_name_edit.text())
 
     def _copy_party_code(self) -> None:
         code = self.app.party_code or self.party_code_edit.text().strip()
         if code:
             QApplication.clipboard().setText(code)
-            self.party_status_lbl.setText(f"Copied {code} to clipboard")
+            msg = f"Copied {code} to clipboard"
+            self._party_notice = (msg, time.monotonic() + 2.5)
+            self.party_status_lbl.setText(msg)
 
     def _settings(self) -> QWidget:
         f8, f9 = self._keys()
@@ -903,8 +925,10 @@ class ControlPanel(QWidget):
             r.addWidget(b, 0, Qt.AlignVCenter)
             gl.addLayout(r)
         lay.addWidget(g)
-        lay.addWidget(label(f"Hotkeys: {f8} shows or hides the markers, {f9} re-reads your quests and checks the map. "
-                            "Change them in config.json (toggle_hotkey, refresh_hotkey).", "small", wrap=True))
+        self.settings_hotkeys_lbl = label(
+            f"Hotkeys: {f8} shows or hides the markers, {f9} re-reads your quests and checks the map. "
+            "Change them in config.json (toggle_hotkey, refresh_hotkey).", "small", wrap=True)
+        lay.addWidget(self.settings_hotkeys_lbl)
         lay.addStretch(1)
         return scroll
 
@@ -1029,6 +1053,15 @@ class ControlPanel(QWidget):
         self.row_open_start.set(cfg.get("open_panel_at_start", True))
         self.row_quit_tray.set(cfg.get("quit_to_tray", False))
         self.row_auto.set(cfg.get("auto_detect_map"))
+        f8, f9 = self._keys()
+        self.refresh_btn.setText(f"Refresh quests and map  ({f9})")
+        self.row_show.title.setText(f"Show markers ({f8})")
+        self.map_subtitle.setText(f"The overlay finds which map you're on by itself. Changed server? Press {f9}.")
+        if self.row_auto.desc is not None:
+            self.row_auto.desc.setText(f"At start, and when you press {f9}, it checks your minimap against all maps.")
+        self.settings_hotkeys_lbl.setText(
+            f"Hotkeys: {f8} shows or hides the markers, {f9} re-reads your quests and checks the map. "
+            "Change them in config.json (toggle_hotkey, refresh_hotkey).")
 
         here = available_kinds(cfg.get("active_map", ""))
         for g in FOOD_GROUPS:
@@ -1136,7 +1169,11 @@ class ControlPanel(QWidget):
                 rl.addWidget(label(n), 1)
                 self.quest_list.addWidget(row)
 
-        self.party_status_lbl.setText(app.party_status)
+        if self._party_notice and time.monotonic() < self._party_notice[1]:
+            self.party_status_lbl.setText(self._party_notice[0])
+        else:
+            self._party_notice = None
+            self.party_status_lbl.setText(app.party_status)
         pkey = (bool(app.party_code), tuple((m.id, m.name, m.map, m.color, m.x is not None) for m in app.party_members))
         if pkey != self._party_key:
             self._party_key = pkey

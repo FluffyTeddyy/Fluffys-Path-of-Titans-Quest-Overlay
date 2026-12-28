@@ -38,6 +38,8 @@ def selftest() -> int:
 
 
 def main() -> int:
+    from potoverlay import applog
+    applog.setup()
     from potoverlay.app import main as overlay
     return overlay()
 

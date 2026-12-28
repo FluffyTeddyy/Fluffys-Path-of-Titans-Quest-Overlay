@@ -8,6 +8,7 @@ to remove it. Mouse wheel zooms, drag pans. Ctrl+S saves.
 """
 from __future__ import annotations
 
+import html
 import sys
 
 from PySide6.QtCore import QPointF, Qt, Signal
@@ -146,7 +147,7 @@ class Editor(QMainWindow):
             where = f" @ {q.poi}" if q.poi else ""
             it = QListWidgetItem(f"{q.name}{where}  ({len(q.points)})")
             if q.objectives:
-                it.setToolTip(Qt.convertFromPlainText("\n".join(q.objectives)))
+                it.setToolTip(f'<p style="white-space:pre">{html.escape(chr(10).join(q.objectives))}</p>')
             it.setForeground(QBrush(QColor(q.color or PALETTE[0]).darker(130)))
             self.list.addItem(it)
         self.list.blockSignals(False)

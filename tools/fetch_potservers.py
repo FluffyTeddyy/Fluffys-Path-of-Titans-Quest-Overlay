@@ -63,11 +63,13 @@ def fetch(url: str, retries: int = 4) -> bytes:
                 return r.read()
         except urllib.error.HTTPError as e:
             if e.code == 429 or e.code >= 500:
-                time.sleep(10 * (attempt + 1))
+                if attempt + 1 < retries:
+                    time.sleep(10 * (attempt + 1))
                 continue
             raise
         except urllib.error.URLError:
-            time.sleep(5 * (attempt + 1))
+            if attempt + 1 < retries:
+                time.sleep(5 * (attempt + 1))
     raise RuntimeError(f"giving up on {url}")
 
 

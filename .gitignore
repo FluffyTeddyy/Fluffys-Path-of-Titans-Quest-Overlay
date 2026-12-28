@@ -11,6 +11,9 @@ data/vulnona/
 
 # Personal: your settings, logs and debug images
 config.json
+config.json.bak
+config.json.tmp
+data/quests/*.tmp
 data/quest_log.txt
 data/map_timing.log
 data/overlay.log*
@@ -23,6 +26,12 @@ data/locator_debug.png
 data/preview.png
 data/map_probe_*
 .claude/
+
+# Cloudflare Worker local dev/deploy artifacts
+relay/.wrangler/
+relay/node_modules/
+relay/.dev.vars
+relay/.env
 
 # Test screenshots and OCR reads show your game, chat and other players' names
 tests/fixtures/

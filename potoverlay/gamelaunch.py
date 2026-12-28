@@ -194,8 +194,14 @@ def _write_lnk(lnk: Path, overlay_root: Path, args: str, description: str, icon:
     env = dict(os.environ, LNK=str(lnk), TARGET=str(shortcut_target(overlay_root)), ROOT=str(overlay_root),
                ARGS=args, DESC=description, ICON=str(icon or ""))
     ps_exe = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
-    subprocess.run([str(ps_exe) if ps_exe.exists() else "powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
-                   env=env, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), timeout=30)
+    res = subprocess.run([str(ps_exe) if ps_exe.exists() else "powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
+                         env=env, capture_output=True, text=True,
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), timeout=30)
+    if res.returncode != 0:
+        err = (res.stderr or res.stdout or f"exit code {res.returncode}").strip()
+        if any(s in err.lower() for s in ("access is denied", "unauthorized", "permission")):
+            err += "\n(Windows Controlled Folder Access may be blocking writes to Desktop.)"
+        raise RuntimeError(err)
     _refresh_icons()
     return lnk
 

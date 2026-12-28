@@ -58,6 +58,14 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self.send_header("Location", "http://127.0.0.1:1/secret")
             self.end_headers()
             return
+        if self.path == "/full":
+            raw = json.dumps({"error": "room full"}).encode("utf-8")
+            self.send_response(403)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+            return
         if self.path == "/huge":
             raw = b'{"members": "' + b"x" * 70000 + b'"}'
             self.send_response(200)
@@ -198,6 +206,24 @@ def main() -> int:
     dummy_app._on_party_members(wa, [PartyMember("g", "Ghost", "riparia", 1.0, 2.0, "#3fd2ff")])
     check("stale PartyWorker signals ignored after leave",
           dummy_app.party_status == "Not in a party" and dummy_app.party_members == [])
+
+    # Regression: PartyWorker stops retrying with a clear message on HTTP 403 room full.
+    from potoverlay.party import _friendly_error
+    import io
+    err_full = urllib.error.HTTPError("https://r/room/1", 403, "Forbidden", {}, io.BytesIO(b'{"error": "room full"}'))
+    msg_full, fatal_full = _friendly_error(err_full)
+    check("room-full 403 yields clear fatal message", fatal_full and "16 players" in msg_full, msg_full)
+
+    # Regression: Quest Editor loads a map and escapes objective tooltips cleanly without crashing.
+    from tools.quest_editor import Editor
+    ed = Editor()
+    try:
+        check("quest editor initializes without error on real maps", ed.db is not None and len(ed.db.quests) > 0)
+        if ed.list.count():
+            tt = ed.list.item(0).toolTip()
+            check("quest editor objective tooltip is HTML-escaped", not tt or tt.startswith('<p style="white-space:pre">'))
+    finally:
+        ed.close()
 
     print("party markers on minimap and big map")
     from potoverlay.app import TrackerWorker

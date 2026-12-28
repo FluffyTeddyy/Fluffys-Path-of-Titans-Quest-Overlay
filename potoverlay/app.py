@@ -12,13 +12,14 @@ import time
 from collections import deque
 from dataclasses import replace
 
+import cv2
 import numpy as np
 import shiboken6
 
 # One Qt pixel = one physical screen pixel, so overlay coordinates match mss captures.
 os.environ.setdefault("QT_ENABLE_HIGHDPI_SCALING", "0")
 
-from PySide6.QtCore import QProcess, QThread, QTimer, QUrl, Signal  # noqa: E402
+from PySide6.QtCore import QProcess, Qt, QThread, QTimer, QUrl, Signal  # noqa: E402
 from PySide6.QtGui import (  # noqa: E402
     QAction, QDesktopServices,
 )
@@ -432,6 +433,8 @@ class TrackerWorker(QThread):
                         if s is not None and s < probe.CLOSED:
                             view_misses = 99  # the window's title bar is gone: closed
                         elif map_still.same(patch):
+                            if self.position is not None and self.position.get("map") == maps.active:
+                                self.position = {**self.position, "time": time.monotonic()}
                             if not use_dxgi:
                                 _sleep_until(t0 + MAP_STILL_PERIOD_S, lambda: self._stop)
                             continue
@@ -484,12 +487,22 @@ class TrackerWorker(QThread):
                                     continue
                                 if t_cap - last_move_t < 0.060 and lead_xy == (0.0, 0.0):
                                     continue
+                            sift_moved = False
                             need_anchor = (view is None or not fresh
                                            or (tracked and detector.track_steps > 1
                                                and t_cap - last_move_t >= 0.12))
                             if need_anchor:
                                 anchored = detector.detect(locator, cap_img, cap_off)
                                 if anchored is not None:
+                                    if last_view is not None:
+                                        vx0, vy0, vx1, vy1 = anchored.viewport
+                                        c_pt = [[(vx0 + vx1) / 2.0, (vy0 + vy1) / 2.0]]
+                                        p_old = last_view[0].fix.apply_inverse(anchored.fix.apply(c_pt))[0]
+                                        shift_px = math.hypot(float(p_old[0]) - c_pt[0][0], float(p_old[1]) - c_pt[0][1])
+                                        sc_ratio = anchored.fix.scale / max(last_view[0].fix.scale, 1e-6)
+                                        if shift_px >= 0.4 or abs(sc_ratio - 1.0) >= 0.005:
+                                            sift_moved = True
+                                            last_move_t = t_cap
                                     view = anchored
                                     tracked = False
                                     prev_vel = None
@@ -504,6 +517,8 @@ class TrackerWorker(QThread):
                     else:
                         self._mlog(f"map still: title bar {s:.2f}, closed")
                     if view is not None:
+                        if self.position is not None and self.position.get("map") == maps.active:
+                            self.position = {**self.position, "time": time.monotonic()}
                         view_misses = 0
                         view_frames += 1
                         # Compute pan velocity in screen px/s (handles games running 35-55 FPS on a
@@ -540,7 +555,8 @@ class TrackerWorker(QThread):
                             ww, wh = locator.work_size
                             emit_v = type(emit_v)(sfix, sfix.apply_inverse([[0, 0], [ww, 0], [ww, wh], [0, wh]]),
                                                   emit_v.viewport)
-                        moving = tracked and (moved or (last_move_t > 0.0 and t_cap - last_move_t < 0.060))
+                        moving = ((tracked and moved) or sift_moved
+                                  or (last_move_t > 0.0 and t_cap - last_move_t < 0.060))
                         self._emit_view(emit_v, locator, db, index, last_player, mon, moving=moving)
                         patch_r = _center_patch(view.viewport, mon)
                         px, py = patch_r["x"] - cap_off[0], patch_r["y"] - cap_off[1]
@@ -1018,6 +1034,7 @@ class App:
         self.extras = local_extras.Extras(self) if local_extras else None
         self.panel: ControlPanel | None = None
         self.map_screen_open = False
+        self._shutting_down = False
         self._stragglers: list = []  # old workers still finishing after a restart
         self.data_update: str = ""   # Potservers' newer quest data date, if any
         self._update_proc: QProcess | None = None
@@ -1028,19 +1045,8 @@ class App:
         self.tray.show()
 
         self.hotkey = None
-        if self.cfg.get("toggle_hotkey"):
-            try:
-                self.hotkey = GlobalHotkey(self.cfg["toggle_hotkey"])
-                self.hotkey.triggered.connect(self.toggle_overlay)
-            except ValueError as e:
-                log.warning("%s", e)
         self.refresh_hotkey = None
-        if self.cfg.get("refresh_hotkey"):
-            try:
-                self.refresh_hotkey = GlobalHotkey(self.cfg["refresh_hotkey"])
-                self.refresh_hotkey.triggered.connect(self.refresh_quests)
-            except ValueError as e:
-                log.warning("%s", e)
+        self._register_hotkeys()
 
         if self.waiting_for_game:
             self.tray.setToolTip("PoT Quest Overlay - waiting for Path of Titans (click Play in the launcher)")
@@ -1155,12 +1161,34 @@ class App:
                 return m
         return maps[0]
 
+    def _register_hotkeys(self) -> None:
+        """Register (or re-register on Reload) the global hotkeys from self.cfg."""
+        for attr, key_name, slot in (
+            ("hotkey", "toggle_hotkey", self.toggle_overlay),
+            ("refresh_hotkey", "refresh_hotkey", self.refresh_quests),
+        ):
+            spec = (self.cfg.get(key_name) or "").strip()
+            cur = getattr(self, attr, None)
+            if cur is not None and cur.spec == spec:
+                continue
+            if cur is not None:
+                cur.stop()
+                setattr(self, attr, None)
+            if spec:
+                try:
+                    hk = GlobalHotkey(spec)
+                    hk.triggered.connect(slot)
+                    setattr(self, attr, hk)
+                except ValueError as e:
+                    log.warning("%s", e)
+
     def _tracker_ended(self, wkr: "TrackerWorker") -> None:
         """The tracker stopped without being asked to (an error while starting): take its last markers
         off the screen rather than leave them frozen there."""
-        if wkr._stop or wkr is not self.tracker:
+        if wkr._stop or wkr is not self.tracker or self._shutting_down:
             return
-        log.error("Tracking stopped unexpectedly; restart the overlay (tray) to start it again")
+        log.error("Tracking stopped unexpectedly; use Settings > Reload to start it again")
+        self.tracker = None
         self.map_screen_open = False
         self.overlay.set_state(OverlayState(False))
         self.map_overlay.set_state(OverlayState(False))
@@ -1180,11 +1208,21 @@ class App:
         self.tracker = self.quests = None
 
     def restart(self) -> None:
+        if self._shutting_down:
+            return
         self.stop_workers()
         self.map_screen_open = False
         old_map = self.cfg.get("active_map", "")
+        disk = C.load_config()
+        grab = ScreenGrabber(disk["monitor"])
+        try:
+            self.monitor = grab.monitor
+        finally:
+            grab.close()
         self.cfg = self._load_cfg()
         self.cfg["active_map"] = self._resolve_active_map(self.cfg.get("active_map") or old_map)
+        cv2.setNumThreads(max(1, int(self.cfg["cpu_threads"])))
+        self._register_hotkeys()
         self.overlay.apply_geometry(self.cfg, self.monitor)
         self.map_overlay.set_state(OverlayState(False))
         self.map_overlay.apply_geometry(self.cfg, self.monitor)
@@ -1292,13 +1330,15 @@ class App:
         return f"Updating quest data in the background: {self._update_progress} (keep playing)"
 
     def _on_update_error(self, proc: QProcess, err) -> None:
-        if proc is not self._update_proc:
+        if proc is not self._update_proc or self._shutting_down:
             return
         if err == QProcess.FailedToStart:
             self._update_last_line = proc.errorString() or "couldn't start the data updater"
             self._on_update_finished(-1)
 
     def _on_update_finished(self, code: int, _status=None) -> None:
+        if self._shutting_down or self._update_proc is None:
+            return
         self._finished_proc = self._update_proc  # keep it alive until Qt is done with this signal
         self._update_proc = None
         if code == 0:
@@ -1534,21 +1574,36 @@ class App:
                                       lambda: getattr(self.tracker, "position", None))
         pw.members_changed.connect(lambda m, w=pw: self._on_party_members(w, m))
         pw.status_changed.connect(lambda s, w=pw: self._on_party_status(w, s))
+        pw.finished.connect(lambda w=pw: self._on_party_ended(w))
         pw.start()
         if self.panel:
             self.panel.sync()
         return True
 
-    def leave_party(self) -> None:
+    def leave_party(self, wait_ms: int = 0) -> None:
         if self.party is not None:
             w = self.party
             self.party = None
             w.stop()
-            if not w.wait(2500):
+            if wait_ms > 0:
+                if not w.wait(wait_ms):
+                    self._stragglers = [t for t in self._stragglers if t.isRunning()] + [w]
+            elif w.isRunning():
                 self._stragglers = [t for t in self._stragglers if t.isRunning()] + [w]
         self.party_code = ""
         self.party_members = []
         self.party_status = "Not in a party"
+        if self.tracker is not None:
+            self.tracker.set_party_members([])
+        if self.panel:
+            self.panel.sync()
+
+    def _on_party_ended(self, w: PartyWorker) -> None:
+        if w is not self.party or self._shutting_down:
+            return
+        self.party = None
+        self.party_code = ""
+        self.party_members = []
         if self.tracker is not None:
             self.tracker.set_party_members([])
         if self.panel:
@@ -1623,7 +1678,11 @@ class App:
     def edit_fish_buffs(self) -> None:
         """Open data/fish_buffs.json to fill in the numbers; 'Reload config and quests' applies them."""
         if not fishbuffs.path().exists():
-            fishbuffs.write_file()
+            try:
+                fishbuffs.write_file()
+            except OSError as e:
+                self._warn("PoT Quest Overlay", f"Could not create {fishbuffs.path().name}:\n{e}")
+                return
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(fishbuffs.path())))
         self.tray.showMessage(
             "PoT Quest Overlay",
@@ -1639,7 +1698,11 @@ class App:
     def edit_config(self) -> None:
         """Open config.json in the default editor; 'Reload config and quests' applies changes."""
         if not C.CONFIG_PATH.exists():
-            C.save_config(C.load_config())
+            try:
+                C.save_config(C.load_config())
+            except OSError as e:
+                self._warn("PoT Quest Overlay", f"Could not create config.json:\n{e}")
+                return
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(C.CONFIG_PATH)))
         self.tray.showMessage(
             "PoT Quest Overlay",
@@ -1691,13 +1754,43 @@ class App:
         active = "\n".join(found) or "none"
         QMessageBox.information(None, "Quest panel text", f"OCR read:\n\n{text}\n\nMatched quests:\n{active}")
 
+    @staticmethod
+    def _warn(title: str, text: str) -> None:
+        box = QMessageBox(QMessageBox.Warning, title, text)
+        box.setTextFormat(Qt.PlainText)
+        box.exec()
+
     def run_tool(self, module: str) -> None:
         if self.proc is not None and self.proc.state() != QProcess.NotRunning:
             return
-        self.proc = QProcess()
-        self.proc.setWorkingDirectory(str(C.ROOT))
-        self.proc.finished.connect(lambda *_: self.restart())
-        self.proc.start(*C.module_command(module))
+        p = QProcess()
+        p.setWorkingDirectory(str(C.ROOT))
+        p.setProcessChannelMode(QProcess.MergedChannels)
+        out: list[str] = []
+        p.readyReadStandardOutput.connect(
+            lambda proc=p, buf=out: buf.append(bytes(proc.readAllStandardOutput()).decode("utf-8", "replace")))
+        p.errorOccurred.connect(lambda err, proc=p, mod=module: self._on_tool_error(proc, mod, err))
+        p.finished.connect(lambda code, _st=None, proc=p, mod=module, buf=out: self._on_tool_finished(proc, mod, code, buf))
+        self.proc = p
+        p.start(*C.module_command(module))
+
+    def _on_tool_error(self, proc: QProcess, module: str, err) -> None:
+        if self._shutting_down or proc is not self.proc:
+            return
+        if err == QProcess.FailedToStart:
+            msg = proc.errorString() or "couldn't start tool"
+            log.error("Tool %s failed to start: %s", module, msg)
+            self._warn("PoT Quest Overlay", f"Could not start {module}:\n{msg}")
+
+    def _on_tool_finished(self, proc: QProcess, module: str, code: int, buf: list[str]) -> None:
+        if self._shutting_down or proc is not self.proc:
+            return
+        if code != 0:
+            tail = "".join(buf).strip().splitlines()[-8:]
+            detail = "\n".join(tail) or f"exit code {code}"
+            log.error("Tool %s exited with code %d:\n%s", module, code, detail)
+            self._warn("PoT Quest Overlay", f"{module} stopped with an error:\n\n{detail}")
+        self.restart()
 
     def make_start_menu_shortcut(self) -> None:
         """Settings: a Start menu entry that starts the overlay on its own."""
@@ -1727,7 +1820,30 @@ class App:
             QSystemTrayIcon.Information, 8000)
 
     def shutdown(self) -> None:
-        self.leave_party()
+        self._shutting_down = True
+        if self._update_proc is not None:
+            p, self._update_proc = self._update_proc, None
+            try:
+                p.disconnect()
+            except RuntimeError:
+                pass
+            if p.state() != QProcess.NotRunning:
+                p.terminate()
+                if not p.waitForFinished(1500):
+                    p.kill()
+                    p.waitForFinished(1000)
+        if self.proc is not None:
+            p, self.proc = self.proc, None
+            try:
+                p.disconnect()
+            except RuntimeError:
+                pass
+            if p.state() != QProcess.NotRunning:
+                p.terminate()
+                if not p.waitForFinished(1500):
+                    p.kill()
+                    p.waitForFinished(1000)
+        self.leave_party(wait_ms=1500)
         self.stop_workers()
         for w in self._stragglers:
             if not w.wait(15000):  # last resort, so quitting can't crash: it's ending anyway
@@ -1800,10 +1916,12 @@ def download_maps(outdated: list[str] | None = None, missing: list[str] | None =
     if partial:
         return True  # logged already; tried again at the next start
     if problem or not C.list_maps():
+        hint = ("Check your internet connection and start the overlay again."
+                if not any(s in (problem[0].lower() if problem else "") for s in ("permission", "access is denied"))
+                else "Move the overlay folder outside Documents/Program Files and start it again.")
         box = QMessageBox(QMessageBox.Warning, "PoT Quest Overlay",
                           "Couldn't download the map images from Potservers"
-                          + (f" ({problem[0]})" if problem else "") + f".\n\nThey go in {C.MAPS_DIR}.\n"
-                          "Check your internet connection and start the overlay again.")
+                          + (f" ({problem[0]})" if problem else "") + f".\n\nThey go in {C.MAPS_DIR}.\n" + hint)
         box.setTextFormat(Qt.PlainText)
         box.exec()
         return False

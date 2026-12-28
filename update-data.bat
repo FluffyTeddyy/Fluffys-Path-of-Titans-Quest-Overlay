@@ -6,7 +6,7 @@ cd /d "%~dp0"
 echo ============================================================
 echo  Updating quest data (about 15 minutes).
 echo  You can keep playing: the overlay keeps working meanwhile.
-echo  Easier: the overlay's tray menu has "Update quest data",
+echo  Easier: the control panel's Home page has "Update now",
 echo  which does this in the background and switches by itself.
 echo ============================================================
 echo.
@@ -24,7 +24,7 @@ if errorlevel 1 (
 )
 echo.
 echo ============================================================
-echo  Quest data updated. If the overlay is running, right-click
-echo  its tray icon and pick "Reload config and quests".
+echo  Quest data updated. If the overlay is running, click
+echo  Settings ^> Reload in the control panel.
 echo ============================================================
 pause

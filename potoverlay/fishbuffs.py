@@ -75,10 +75,10 @@ def load() -> list[FishBuff]:
 def write_file() -> None:
     """Create data/fish_buffs.json from the current list, for editing."""
     data = {
-        "_help": "What each fish gives when eaten, shown by the overlay when ticked in the tray menu "
-                 "'Fish buffs'. Fill in 'amount' (e.g. \"+20%\") and 'duration' (e.g. \"2 min\") when you "
-                 "know them; leave \"\" if not. Add or remove fish freely ('id' must be unique). Then pick "
-                 "'Reload config and quests' in the tray menu. Delete this file to go back to the built-in list.",
+        "_help": "What each fish gives when eaten, shown by the overlay when switched on in the control panel's "
+                 "Fish buffs page. Fill in 'amount' (e.g. \"+20%\") and 'duration' (e.g. \"2 min\") when you "
+                 "know them; leave \"\" if not. Add or remove fish freely ('id' must be unique). Then click "
+                 "Reload in Settings. Delete this file to go back to the built-in list.",
         "fish": [{"id": b.id, "fish": b.fish, "effect": b.effect, "amount": b.amount, "duration": b.duration}
                  for b in load()],
     }
