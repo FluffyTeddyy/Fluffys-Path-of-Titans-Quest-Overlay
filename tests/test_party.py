@@ -291,6 +291,8 @@ def main() -> int:
   const post = (body, p = '/room/1234567890abcdef') =>
     defaultExport.fetch(new Request('https://x.dev' + p, { method: 'POST', body: typeof body === 'string' ? body : JSON.stringify(body) }), env);
   if ((await defaultExport.fetch(new Request('https://x.dev/room/1234567890abcdef', { method: 'GET' }), env)).status !== 405) throw '405';
+  const rlEnv = { ...env, PARTY_LIMIT: { limit: async () => ({ success: false }) } };
+  if ((await defaultExport.fetch(new Request('https://x.dev/room/1234567890abcdef', { method: 'POST', body: '{}' }), rlEnv)).status !== 429) throw '429';
   if ((await post({ id: 'a' }, '/room/bad')).status !== 400) throw 'bad room';
   if ((await post('x'.repeat(2100))).status !== 413) throw '413';
   if ((await post({ id: [] })).status !== 400) throw 'array id';

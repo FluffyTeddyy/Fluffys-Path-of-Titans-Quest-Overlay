@@ -89,6 +89,13 @@ export default {
     if (request.method !== "POST") {
       return Response.json({ error: "method not allowed" }, { status: 405 });
     }
+    if (env.PARTY_LIMIT) {
+      const ip = request.headers.get("cf-connecting-ip") || "unknown";
+      const { success } = await env.PARTY_LIMIT.limit({ key: ip });
+      if (!success) {
+        return Response.json({ error: "rate limited" }, { status: 429 });
+      }
+    }
     const match = url.pathname.match(/^\/room\/([^/]+)$/);
     if (!match || !ROOM_RE.test(match[1])) {
       return Response.json({ error: "invalid room" }, { status: 400 });

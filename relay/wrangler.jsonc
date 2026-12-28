@@ -17,6 +17,16 @@
       }
     ]
   },
+  "ratelimits": [
+    {
+      "name": "PARTY_LIMIT",
+      "namespace_id": "1001",
+      "simple": {
+        "limit": 120,
+        "period": 10
+      }
+    }
+  ],
   "migrations": [
     {
       "tag": "v1",
