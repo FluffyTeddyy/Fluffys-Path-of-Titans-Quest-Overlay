@@ -97,6 +97,8 @@ class MultiMapTracker:
             log.info("Unloaded maps not in use: %s", ", ".join(dropped))
 
     def set_active(self, name: str) -> None:
+        if name not in self.names:
+            return
         if name != self.active:
             self.active = name
             self._last_ok = None

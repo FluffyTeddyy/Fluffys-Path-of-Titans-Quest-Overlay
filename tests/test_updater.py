@@ -147,6 +147,33 @@ def main() -> int:
     F.fetch_quests(("riparia",), refresh=False)
     check("unsafe quest IDs with path traversal are ignored", not calls and not (tmp / "escaped.json").exists())
 
+    # Security: build_item_colors rejects traversal marker IDs and non-Potservers icon URLs.
+    import tools.build_item_colors as BIC
+    bad_icon_cases = [
+        ("../../escaped", "https://potservers.net/icon.png"),
+        ("valid_id", "file:////198.51.100.1/share/icon.png"),
+        ("valid_id", "http://127.0.0.1/icon.png"),
+    ]
+    bic_rejected = 0
+    for k, u in bad_icon_cases:
+        try:
+            BIC.icon(k, u)
+        except ValueError:
+            bic_rejected += 1
+    check("build_item_colors rejects traversal IDs and unsafe icon URLs", bic_rejected == len(bad_icon_cases),
+          f"{bic_rejected}/{len(bad_icon_cases)}")
+
+    # Security: map names with path traversal are rejected by config path helpers.
+    bad_maps = ("../../config", "a/b", "C:evil", "riparia\n", "")
+    qf_rejected = 0
+    for bm in bad_maps:
+        try:
+            C.quest_file(bm)
+        except ValueError:
+            qf_rejected += 1
+    check("config rejects unsafe map names",
+          qf_rejected == len(bad_maps) and all(C.map_image_path(bm) is None for bm in bad_maps))
+
     print("\nALL PASSED" if failures == 0 else f"\n{failures} FAILED")
     return 1 if failures else 0
 

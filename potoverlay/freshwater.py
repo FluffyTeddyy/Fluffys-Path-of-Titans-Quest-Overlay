@@ -35,6 +35,8 @@ def path(map_name: str):
 # ---------- runtime ----------
 def load(map_name: str) -> "FreshWater | None":
     """The map's baked fresh water (None if there's no file for it)."""
+    if not C.is_safe_map_name(map_name):
+        return None
     try:
         raw = json.loads(path(map_name).read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:

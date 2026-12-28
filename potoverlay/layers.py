@@ -260,6 +260,8 @@ _MAP_DATA: dict[Path, tuple[tuple[int, int], dict]] = {}
 def _map_data(map_name: str) -> dict | None:
     """The map's Potservers data (1 MB of JSON), parsed once and kept until the file changes (a data
     update). Shared: callers must not change it."""
+    if not C.is_safe_map_name(map_name):
+        return None
     path = C.DATA_DIR / "potservers" / f"map_{map_name}.json"
     try:
         st = path.stat()

@@ -4,6 +4,7 @@ const TTL_MS = 15_000;
 const MAX_MEMBERS = 16;
 const ROOM_RE = /^[a-zA-Z0-9_-]{8,64}$/;
 const COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+const MAP_RE = /^[a-z0-9_]{1,32}$/;
 
 export class PartyRoom extends DurableObject {
   constructor(ctx, env) {
@@ -22,22 +23,33 @@ export class PartyRoom extends DurableObject {
   async sync(entry) {
     const now = Date.now();
     this._prune(now);
-    const id = String(entry.id || "").slice(0, 32);
-    if (id && (this.members.has(id) || this.members.size < MAX_MEMBERS)) {
-      const name = String(entry.name || "Player").trim().slice(0, 24) || "Player";
-      const map = String(entry.map || "").trim().slice(0, 32);
-      const color = COLOR_RE.test(String(entry.color || "")) ? String(entry.color) : "#3fd2ff";
-      const hasPos = Number.isFinite(entry.x) && Number.isFinite(entry.y) && map.length > 0;
-      this.members.set(id, {
-        id,
-        name,
-        map: hasPos ? map : "",
-        x: hasPos ? Math.round(entry.x * 10) / 10 : null,
-        y: hasPos ? Math.round(entry.y * 10) / 10 : null,
-        color,
-        seen: now,
-      });
+    const id = typeof entry.id === "string" ? entry.id.trim().slice(0, 32) : "";
+    if (!id) {
+      return { error: "missing id", status: 400 };
     }
+    const token = typeof entry.token === "string" ? entry.token.slice(0, 64) : "";
+    const existing = this.members.get(id);
+    if (existing && existing.token && token !== existing.token) {
+      return { error: "forbidden", status: 403 };
+    }
+    if (!existing && this.members.size >= MAX_MEMBERS) {
+      return { error: "room full", status: 403 };
+    }
+    const name = String(entry.name || "Player").trim().slice(0, 24) || "Player";
+    const mapRaw = typeof entry.map === "string" ? entry.map.trim() : "";
+    const map = MAP_RE.test(mapRaw) ? mapRaw : "";
+    const color = COLOR_RE.test(String(entry.color || "")) ? String(entry.color) : "#3fd2ff";
+    const hasPos = Number.isFinite(entry.x) && Number.isFinite(entry.y) && map.length > 0;
+    this.members.set(id, {
+      id,
+      token: existing?.token || token,
+      name,
+      map: hasPos ? map : "",
+      x: hasPos ? Math.round(entry.x * 10) / 10 : null,
+      y: hasPos ? Math.round(entry.y * 10) / 10 : null,
+      color,
+      seen: now,
+    });
     const members = [];
     for (const m of this.members.values()) {
       members.push({
@@ -53,8 +65,17 @@ export class PartyRoom extends DurableObject {
     return { members };
   }
 
-  async leave(id) {
-    this.members.delete(String(id || "").slice(0, 32));
+  async leave(id, token) {
+    const cleanId = typeof id === "string" ? id.trim().slice(0, 32) : "";
+    const cleanTok = typeof token === "string" ? token.slice(0, 64) : "";
+    if (!cleanId) {
+      return { error: "missing id", status: 400 };
+    }
+    const existing = this.members.get(cleanId);
+    if (existing && existing.token && cleanTok !== existing.token) {
+      return { error: "forbidden", status: 403 };
+    }
+    this.members.delete(cleanId);
     return { ok: true };
   }
 }
@@ -86,13 +107,14 @@ export default {
     } catch {
       return Response.json({ error: "invalid json" }, { status: 400 });
     }
-    if (!body || typeof body !== "object" || !body.id) {
+    if (!body || typeof body !== "object" || Array.isArray(body) || typeof body.id !== "string" || !body.id.trim()) {
       return Response.json({ error: "missing id" }, { status: 400 });
     }
     const stub = env.PARTY_ROOM.getByName(match[1]);
-    if (body.leave) {
-      return Response.json(await stub.leave(body.id));
+    const out = body.leave ? await stub.leave(body.id, body.token) : await stub.sync(body);
+    if (out && out.error) {
+      return Response.json({ error: out.error }, { status: out.status || 400 });
     }
-    return Response.json(await stub.sync(body));
+    return Response.json(out);
   },
 };

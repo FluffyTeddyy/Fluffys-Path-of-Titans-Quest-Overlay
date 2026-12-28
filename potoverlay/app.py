@@ -1744,11 +1744,12 @@ def download_maps(outdated: list[str] | None = None, missing: list[str] | None =
     if partial:
         return True  # logged already; tried again at the next start
     if problem or not C.list_maps():
-        QMessageBox.warning(
-            None, "PoT Quest Overlay",
-            "Couldn't download the map images from Potservers"
-            + (f" ({problem[0]})" if problem else "") + f".\n\nThey go in {C.MAPS_DIR}.\n"
-            "Check your internet connection and start the overlay again.")
+        box = QMessageBox(QMessageBox.Warning, "PoT Quest Overlay",
+                          "Couldn't download the map images from Potservers"
+                          + (f" ({problem[0]})" if problem else "") + f".\n\nThey go in {C.MAPS_DIR}.\n"
+                          "Check your internet connection and start the overlay again.")
+        box.setTextFormat(Qt.PlainText)
+        box.exec()
         return False
     return True
 

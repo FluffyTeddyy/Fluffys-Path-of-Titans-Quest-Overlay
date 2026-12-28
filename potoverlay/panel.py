@@ -158,6 +158,7 @@ def sentence(text: str | None) -> str:
 
 def label(text: str, name: str = "", wrap: bool = False) -> QLabel:
     w = QLabel(text)
+    w.setTextFormat(Qt.PlainText)
     if name:
         w.setObjectName(name)
     w.setWordWrap(wrap)
@@ -294,6 +295,8 @@ def page(title: str, subtitle: str) -> tuple[QScrollArea, QVBoxLayout]:
 
 def map_thumb(name: str, size: int = 220) -> QPixmap | None:
     """A small picture of the map (cached: decoding the 4096 px image takes a moment)."""
+    if not C.is_safe_map_name(name):
+        return None
     src = C.map_image_path(name)
     if src is None:
         return None

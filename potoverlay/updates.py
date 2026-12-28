@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import logging
 import threading
+import urllib.parse
 import urllib.request
 
 from PySide6.QtCore import QObject, Signal
@@ -14,7 +15,21 @@ from . import config as C
 
 log = logging.getLogger(__name__)
 QUESTS_URL = "https://potservers.net/api/v1/quests"
+ALLOWED_HOST = "potservers.net"
+MAX_QUESTS_LIST_BYTES = 10 * 1024 * 1024
 HEADERS = {"User-Agent": "pot-quest-overlay/0.1 (personal minimap overlay)"}
+
+
+class _SameHostRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urllib.parse.urljoin(req.full_url, newurl)
+        u = urllib.parse.urlsplit(target)
+        if u.scheme != "https" or (u.hostname or "").lower() != ALLOWED_HOST:
+            raise ValueError(f"refusing redirect to {target!r}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_OPENER = urllib.request.build_opener(_SameHostRedirect())
 
 
 def local_data_date() -> str:
@@ -33,8 +48,11 @@ def local_data_date() -> str:
 
 
 def remote_data_date(timeout: float = 15.0) -> str:
-    with urllib.request.urlopen(urllib.request.Request(QUESTS_URL, headers=HEADERS), timeout=timeout) as r:
-        return json.loads(r.read())["meta"].get("updated_at", "")
+    with _OPENER.open(urllib.request.Request(QUESTS_URL, headers=HEADERS), timeout=timeout) as r:
+        raw = r.read(MAX_QUESTS_LIST_BYTES + 1)
+    if len(raw) > MAX_QUESTS_LIST_BYTES:
+        raise ValueError("Potservers quest list response too large")
+    return json.loads(raw)["meta"].get("updated_at", "")
 
 
 def is_newer(remote: str, local: str) -> bool:

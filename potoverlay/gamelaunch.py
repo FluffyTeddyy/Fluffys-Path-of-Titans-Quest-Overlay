@@ -180,8 +180,9 @@ def _write_lnk(lnk: Path, overlay_root: Path, args: str, description: str, icon:
     lnk.parent.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, LNK=str(lnk), TARGET=str(shortcut_target(overlay_root)), ROOT=str(overlay_root),
                ARGS=args, DESC=description, ICON=str(icon or ""))
-    subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps], env=env, check=True,
-                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), timeout=30)
+    ps_exe = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+    subprocess.run([str(ps_exe) if ps_exe.exists() else "powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
+                   env=env, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), timeout=30)
     _refresh_icons()
     return lnk
 

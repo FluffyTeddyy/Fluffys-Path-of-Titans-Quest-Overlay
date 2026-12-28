@@ -22,10 +22,12 @@ import cv2
 import numpy as np
 
 from potoverlay import config as C
+from tools.fetch_potservers import _OPENER, _SAFE_ID, check_url
 
 HEADERS = {"User-Agent": "pot-quest-overlay/0.1 (personal minimap overlay)"}
 ICONS = C.CACHE_DIR / "item_icons"
 OUT = C.DATA_DIR / "item_colors.json"
+MAX_ICON_BYTES = 10 * 1024 * 1024
 # Main colour of each item's own icon in the game (the picture in the "Pickup" prompt), measured
 # from the game's UI textures (UI/UIElements/Item_Icons/T_Item_*_UI). These win over the
 # Potservers pictures, which are fan-drawn and sometimes a different colour.
@@ -162,17 +164,28 @@ def icon_urls() -> dict[str, tuple[str, str]]:
     out = {}
     for f in sorted((C.DATA_DIR / "potservers").glob("map_*.json")):
         for m in json.loads(f.read_text(encoding="utf-8"))["data"].get("markers", []):
-            if m.get("icon_url"):
-                out.setdefault(m["id"], (m.get("name") or m["id"], m["icon_url"]))
+            kind = str(m.get("id") or "")
+            if m.get("icon_url") and _SAFE_ID.match(kind):
+                out.setdefault(kind, (m.get("name") or kind, m["icon_url"]))
     return out
 
 
 def icon(kind: str, url: str) -> np.ndarray | None:
-    path = ICONS / f"{kind}.png"
+    if not _SAFE_ID.match(str(kind)):
+        raise ValueError(f"refusing unsafe marker id: {kind!r}")
+    path = (ICONS / f"{kind}.png").resolve()
+    if not path.is_relative_to(ICONS.resolve()):
+        raise ValueError(f"refusing unsafe icon path: {path!r}")
     if not path.exists():
+        check_url(url)
         ICONS.mkdir(parents=True, exist_ok=True)
-        with urllib.request.urlopen(urllib.request.Request(url, headers=HEADERS), timeout=30) as r:
-            path.write_bytes(r.read())
+        with _OPENER.open(urllib.request.Request(url, headers=HEADERS), timeout=30) as r:
+            raw = r.read(MAX_ICON_BYTES + 1)
+        if len(raw) > MAX_ICON_BYTES:
+            raise ValueError(f"icon too large: {url!r}")
+        tmp = path.with_suffix(".png.part")
+        tmp.write_bytes(raw)
+        tmp.replace(path)
     img = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
     if img is None:
         return None

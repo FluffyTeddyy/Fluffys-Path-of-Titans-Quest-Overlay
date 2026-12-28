@@ -52,6 +52,8 @@ class Underwater:
 
 
 def load(map_name: str) -> Underwater:
+    if not C.is_safe_map_name(map_name):
+        return Underwater(np.zeros((0, 2), np.float64))
     try:
         raw = json.loads((C.DATA_DIR / "underwater" / f"{map_name}.json").read_text(encoding="utf-8"))
         pts = [p for ps in raw.get("points", {}).values() for p in ps]

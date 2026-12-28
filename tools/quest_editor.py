@@ -62,6 +62,7 @@ class Editor(QMainWindow):
         self.setWindowTitle("PoT Quest Editor")
         self.resize(1400, 900)
         self.db: QuestDB | None = None
+        self.map_name: str = ""
         self.dirty = False
         self.items: list[QGraphicsEllipseItem] = []
 
@@ -77,6 +78,7 @@ class Editor(QMainWindow):
         self.list = QListWidget()
         self.list.currentRowChanged.connect(lambda _: self.redraw())
         self.info = QLabel()
+        self.info.setTextFormat(Qt.PlainText)
         self.info.setWordWrap(True)
 
         buttons = [
@@ -114,7 +116,7 @@ class Editor(QMainWindow):
         return self.db.quests[row] if self.db and 0 <= row < len(self.db.quests) else None
 
     def load_map(self, name: str) -> None:
-        if not name or not self.confirm_discard():
+        if not name or not C.is_safe_map_name(name) or not self.confirm_discard():
             return
         path = C.map_image_path(name)
         self.scene.clear()
@@ -123,7 +125,9 @@ class Editor(QMainWindow):
         self.scene.addPixmap(pm).setZValue(-1)
         self.scene.setSceneRect(pm.rect())
         self.view.fitInView(self.scene.sceneRect(), Qt.KeepAspectRatio)
+        self.map_name = name
         self.db = QuestDB.load(C.quest_file(name), name)
+        self.db.map_name = name
         self.dirty = False
         self.refresh_list()
 
@@ -135,7 +139,7 @@ class Editor(QMainWindow):
             where = f" @ {q.poi}" if q.poi else ""
             it = QListWidgetItem(f"{q.name}{where}  ({len(q.points)})")
             if q.objectives:
-                it.setToolTip("\n".join(q.objectives))
+                it.setToolTip(Qt.convertFromPlainText("\n".join(q.objectives)))
             it.setForeground(QBrush(QColor(q.color or PALETTE[0]).darker(130)))
             self.list.addItem(it)
         self.list.blockSignals(False)
@@ -247,21 +251,29 @@ class Editor(QMainWindow):
 
     def delete_quest(self) -> None:
         q = self.current()
-        if q and QMessageBox.question(self, "Delete", f"Delete quest '{q.name}'?") == QMessageBox.Yes:
-            self.db.quests.remove(q)
-            self.mark()
+        if q:
+            box = QMessageBox(QMessageBox.Question, "Delete", f"Delete quest '{q.name}'?",
+                              QMessageBox.Yes | QMessageBox.No, self)
+            box.setTextFormat(Qt.PlainText)
+            if box.exec() == QMessageBox.Yes:
+                self.db.quests.remove(q)
+                self.mark()
 
     def save(self) -> None:
-        if self.db is None:
+        if self.db is None or not C.is_safe_map_name(self.map_name):
             return
+        self.db.map_name = self.map_name
+        dst = C.quest_file(self.map_name)
         try:
-            self.db.save(C.quest_file(self.db.map_name))
+            self.db.save(dst)
         except OSError as e:
-            QMessageBox.warning(self, "Save failed", str(e))
+            box = QMessageBox(QMessageBox.Warning, "Save failed", str(e), QMessageBox.Ok, self)
+            box.setTextFormat(Qt.PlainText)
+            box.exec()
             return
         self.dirty = False
         self.redraw()
-        self.statusBar().showMessage(f"Saved {C.quest_file(self.db.map_name).name}", 3000)
+        self.statusBar().showMessage(f"Saved {dst.name}", 3000)
 
     def confirm_discard(self) -> bool:
         if not self.dirty:

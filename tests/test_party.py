@@ -24,7 +24,9 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 from potoverlay import config as C  # noqa: E402
 from potoverlay.locator import Fix  # noqa: E402
 from potoverlay.mapview import MapView  # noqa: E402
-from potoverlay.party import PartyMember, PartyWorker, make_room_code, normalize_code, room_id  # noqa: E402
+from potoverlay.party import (  # noqa: E402
+    PartyMember, PartyWorker, check_relay_url, make_room_code, normalize_code, post_json, room_id,
+)
 
 failures = 0
 
@@ -51,16 +53,35 @@ class _Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         n = int(self.headers.get("Content-Length") or 0)
         body = json.loads(self.rfile.read(n).decode("utf-8"))
+        if self.path == "/redirect":
+            self.send_response(302)
+            self.send_header("Location", "http://127.0.0.1:1/secret")
+            self.end_headers()
+            return
+        if self.path == "/huge":
+            raw = b'{"members": "' + b"x" * 70000 + b'"}'
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+            return
         rid = self.path.rsplit("/", 1)[-1]
         now = time.monotonic()
         with self.server.lock:
             room = self.server.rooms.setdefault(rid, {})
+            tok = str(body.get("token") or "")
+            existing = room.get(body["id"])
+            if existing and existing.get("token") and tok != existing["token"]:
+                self.send_response(403)
+                self.end_headers()
+                return
             if body.get("leave"):
                 room.pop(body["id"], None)
                 out = {"ok": True}
             else:
                 room[body["id"]] = {
                     "id": body["id"],
+                    "token": (existing or {}).get("token") or tok,
                     "name": body.get("name", "Player"),
                     "map": body.get("map", ""),
                     "x": body.get("x"),
@@ -70,7 +91,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 }
                 out = {
                     "members": [
-                        {k: v for k, v in m.items() if k != "seen"} | {"age_ms": int((now - m["seen"]) * 1000)}
+                        {k: v for k, v in m.items() if k not in ("seen", "token")}
+                        | {"age_ms": int((now - m["seen"]) * 1000)}
                         for m in room.values()
                     ]
                 }
@@ -117,6 +139,36 @@ def main() -> int:
         if got_a and got_a[-1]:
             m = got_a[-1][0]
             check("coordinates match", m.map == "gondwa_tlc" and abs(m.x - 1500.0) < 1 and abs(m.y - 2200.0) < 1)
+
+        # Security: redirects, oversized responses, bad URLs, and member impersonation are rejected.
+        bad_urls = ("http://evil.example/room/abc", "file:///C:/Windows/win.ini", "")
+        bad_rejected = 0
+        for u in bad_urls:
+            try:
+                check_relay_url(u)
+            except ValueError:
+                bad_rejected += 1
+        check("check_relay_url rejects non-HTTPS/file/empty URLs", bad_rejected == len(bad_urls)
+              and check_relay_url("https://relay.example/room/12345678") == "https://relay.example/room/12345678")
+        try:
+            post_json(f"{url}/redirect", {"id": "x"})
+            redir_blocked = False
+        except ValueError:
+            redir_blocked = True
+        check("post_json refuses redirects", redir_blocked)
+        try:
+            post_json(f"{url}/huge", {"id": "x"})
+            huge_blocked = False
+        except ValueError:
+            huge_blocked = True
+        check("post_json caps response size", huge_blocked)
+        import urllib.error
+        try:
+            post_json(f"{url}/room/{room_id(code)}", {"id": wa.client_id, "token": "wrong", "leave": True})
+            impersonate_blocked = False
+        except urllib.error.HTTPError as e:
+            impersonate_blocked = e.code == 403
+        check("peer cannot kick another member without their token", impersonate_blocked)
     finally:
         wa.stop()
         wb.stop()
@@ -128,6 +180,11 @@ def main() -> int:
     with srv.lock:
         leftover = srv.rooms.get(room_id(code), {})
     check("both players cleaned up on leave", len(leftover) == 0, str(leftover))
+
+    from PySide6.QtCore import Qt
+    from potoverlay.panel import label as panel_label
+    lbl = panel_label("<img src=file://198.51.100.1/share>")
+    check("panel labels use Qt.PlainText (no HTML/UNC rich-text injection)", lbl.textFormat() == Qt.PlainText)
 
     print("party markers on minimap and big map")
     from potoverlay.app import TrackerWorker

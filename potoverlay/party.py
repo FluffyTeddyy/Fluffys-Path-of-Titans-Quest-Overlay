@@ -10,10 +10,12 @@ import hashlib
 import json
 import logging
 import math
+import re
 import secrets
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 
@@ -23,6 +25,12 @@ log = logging.getLogger("potoverlay.party")
 
 # Default public relay URL (deployed from relay/); can be overridden with "party_relay_url" in config.json.
 DEFAULT_RELAY_URL = "https://pot-quest-overlay-party.fluffyteddy.workers.dev"
+
+MAX_RESPONSE_BYTES = 65_536
+MAX_MEMBERS = 32
+_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}\Z")
+_MAP_RE = re.compile(r"^[a-z0-9_]{1,32}\Z")
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 # Short, easy-to-read dinosaur prefixes for generated room codes (e.g. "REX-4821").
 CODE_WORDS = (
@@ -75,14 +83,40 @@ def pick_color(client_id: str) -> str:
     return PARTY_COLORS[idx]
 
 
+def check_relay_url(url: str) -> str:
+    """Only HTTPS relay URLs (plus localhost HTTP for local testing); never file:// or redirects."""
+    u = urllib.parse.urlsplit((url or "").strip())
+    host = (u.hostname or "").lower()
+    if u.scheme == "https" and host:
+        return url
+    if u.scheme == "http" and host in _LOOPBACK_HOSTS:
+        return url
+    raise ValueError(f"refusing unsafe party relay URL: {url!r}")
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise ValueError(f"refusing redirect ({code}) from party relay")
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect())
+
+
 def post_json(url: str, payload: dict, timeout: float = 5.0) -> dict:
+    check_relay_url(url)
     data = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(
         url, data=data, method="POST",
         headers={"Content-Type": "application/json", "User-Agent": "PoT-Quest-Overlay"},
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    with _OPENER.open(req, timeout=timeout) as resp:
+        raw = resp.read(MAX_RESPONSE_BYTES + 1)
+    if len(raw) > MAX_RESPONSE_BYTES:
+        raise ValueError("party relay response too large")
+    out = json.loads(raw.decode("utf-8"))
+    if not isinstance(out, dict):
+        raise ValueError("party relay returned non-object JSON")
+    return out
 
 
 class PartyWorker(QThread):
@@ -98,6 +132,7 @@ class PartyWorker(QThread):
         self.rid = room_id(self.code)
         self.name = (name or "").strip()[:24] or "Player"
         self.client_id = secrets.token_hex(8)
+        self.client_token = secrets.token_hex(16)
         self.color = pick_color(self.client_id)
         self._get_position = get_position
         self._stop = threading.Event()
@@ -117,6 +152,11 @@ class PartyWorker(QThread):
     def run(self) -> None:
         if not self.relay_url or not self.rid:
             self.status_changed.emit("Party relay is not configured.")
+            return
+        try:
+            check_relay_url(self._endpoint())
+        except ValueError:
+            self.status_changed.emit("Party relay URL must use https://.")
             return
         self.status_changed.emit(f"Connecting to {self.code}...")
         errors = 0
@@ -139,6 +179,7 @@ class PartyWorker(QThread):
                 my_name = self.name
             payload = {
                 "id": self.client_id,
+                "token": self.client_token,
                 "name": my_name,
                 "map": map_name,
                 "x": x,
@@ -150,21 +191,37 @@ class PartyWorker(QThread):
                 errors = 0
                 now_m = time.monotonic()
                 others: list[PartyMember] = []
-                for m in res.get("members") or []:
-                    mid = str(m.get("id") or "")
+                raw_members = res.get("members")
+                if not isinstance(raw_members, list):
+                    raw_members = []
+                for m in raw_members[:MAX_MEMBERS]:
+                    if not isinstance(m, dict):
+                        continue
+                    mid = str(m.get("id") or "")[:32]
                     if not mid or mid == self.client_id:
                         continue
                     age_s = float(m.get("age_ms") or 0) / 1000.0
-                    if age_s > MEMBER_STALE_S:
+                    if not math.isfinite(age_s) or age_s > MEMBER_STALE_S:
                         continue
+                    age_s = max(0.0, age_s)
                     mx, my = m.get("x"), m.get("y")
+                    fx = float(mx) if mx is not None else None
+                    fy = float(my) if my is not None else None
+                    if fx is not None and fy is not None and not (math.isfinite(fx) and math.isfinite(fy)):
+                        fx = fy = None
+                    mmap = str(m.get("map") or "").strip()
+                    if not _MAP_RE.match(mmap):
+                        mmap = ""
+                    mcol = str(m.get("color") or "")
+                    if not _COLOR_RE.match(mcol):
+                        mcol = "#3fd2ff"
                     others.append(PartyMember(
                         id=mid,
                         name=str(m.get("name") or "Player")[:24],
-                        map=str(m.get("map") or ""),
-                        x=float(mx) if mx is not None else None,
-                        y=float(my) if my is not None else None,
-                        color=str(m.get("color") or "#3fd2ff"),
+                        map=mmap,
+                        x=fx,
+                        y=fy,
+                        color=mcol,
                         seen_mono=now_m - age_s,
                     ))
                 self.members_changed.emit(others)
@@ -175,7 +232,7 @@ class PartyWorker(QThread):
                     self.status_changed.emit(f"Connected ({total} in room): {names}{extra}")
                 else:
                     self.status_changed.emit(f"Room {self.code} ready — waiting for friends to join")
-            except (urllib.error.URLError, TimeoutError, ValueError, OSError) as e:
+            except (urllib.error.URLError, TimeoutError, ValueError, TypeError, OSError) as e:
                 errors += 1
                 if errors == 1:
                     log.warning("Party sync failed: %s", e)
@@ -192,7 +249,8 @@ class PartyWorker(QThread):
 
         # Best-effort clean leave so friends see us disappear right away.
         try:
-            post_json(self._endpoint(), {"id": self.client_id, "leave": True}, timeout=1.5)
+            post_json(self._endpoint(), {"id": self.client_id, "token": self.client_token, "leave": True},
+                      timeout=1.5)
         except Exception:
             pass
         self.members_changed.emit([])

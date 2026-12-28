@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 import sys
 from pathlib import Path  # noqa: F401 (used by GAME_SETTINGS too)
 
@@ -356,6 +357,12 @@ def list_maps() -> list[str]:
 
 
 USE_GAME_MAPS = True  # tests with screenshots from before a patch set this to False
+_SAFE_MAP_NAME = re.compile(r"^[A-Za-z0-9_-]+\Z")
+
+
+def is_safe_map_name(name: str) -> bool:
+    """Only plain map slugs (no path separators, '..', drive letters, or trailing newlines)."""
+    return isinstance(name, str) and bool(_SAFE_MAP_NAME.match(name))
 
 
 def map_image_path(name: str, game: bool | None = None) -> Path | None:
@@ -363,6 +370,8 @@ def map_image_path(name: str, game: bool | None = None) -> Path | None:
     (data/maps); after a game patch redraws a map, the release ships the game's own picture of it
     (data/game_maps, see game_map_path) until Potservers has the new one. `game=False`: always
     Potservers' image (tools that read its colours); None: USE_GAME_MAPS."""
+    if not is_safe_map_name(name):
+        return None
     if game is None:
         game = USE_GAME_MAPS
     downloaded = None
@@ -396,6 +405,8 @@ def game_map_path(name: str, downloaded: Path | None) -> Path | None:
     Potservers' image. Its <name>.json lists the SHA-1 of the
     Potservers images it replaces ("replaces"): it's used while the downloaded image is one of
     those (or missing) and retires by itself once Potservers has a newer picture."""
+    if not is_safe_map_name(name):
+        return None
     img, info = GAME_MAPS_DIR / f"{name}.webp", GAME_MAPS_DIR / f"{name}.json"
     if not img.exists():
         return None
@@ -435,4 +446,6 @@ def missing_maps(expected) -> list[str]:
 
 
 def quest_file(map_name: str) -> Path:
+    if not is_safe_map_name(map_name):
+        raise ValueError(f"invalid map name: {map_name!r}")
     return QUESTS_DIR / f"{map_name}.json"
