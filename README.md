@@ -71,7 +71,7 @@ On the control panel's **Places** page: **Points of interest** puts a gold star 
 
 ### One control panel
 
-Click the overlay's icon in the system tray for the control panel: what it's doing right now, your active quests with their marker colours, and every option on its own page (quests, food & water, places, fish buffs, map, settings).
+Click the overlay's icon in the system tray for the control panel: what it's doing right now, your active quests with their marker colours, and every option on its own page (quests, food & water, places, fish buffs, map, party, settings).
 
 <p align="center">
   <img src="docs/images/panel-home.png" alt="Control panel Home page: tracking you on Riparia, with the map, your quests in their marker colours and quick switches" width="49%">
