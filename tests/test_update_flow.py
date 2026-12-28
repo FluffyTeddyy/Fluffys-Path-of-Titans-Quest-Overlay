@@ -146,6 +146,77 @@ def main() -> int:
         check("FailedToStart clears busy state and re-enables button",
               any(t == "Quest data update stopped" for t, _ in notes) and final_menu == "Update now (enabled)"
               and not reloaded, final_menu)
+
+        print("shutdown with active QProcess, run_tool errors, _resolve_active_map, _tracker_ended")
+        sub_tmp = Path(tempfile.mkdtemp(prefix="potoverlay_life_"))
+        real_cmd = C.module_command
+        try:
+            sleeper = sub_tmp / "sleep.py"
+            sleeper.write_text("import time; time.sleep(30)\n", encoding="utf-8")
+            crasher = sub_tmp / "crash.py"
+            crasher.write_text("import sys; print('boom line'); sys.exit(2)\n", encoding="utf-8")
+            app = App(qapp)
+            warns: list[tuple[str, str]] = []
+            app._warn = lambda title, text: warns.append((title, text))
+            restarts = [0]
+            real_restart = app.restart
+            app.restart = lambda: restarts.__setitem__(0, restarts[0] + 1)
+
+            # run_tool surfaces non-zero exit with captured stderr/stdout and restarts once.
+            C.module_command = lambda *a: (sys.executable, [str(crasher)])
+            app.run_tool("tools.quest_editor")
+            end = time.time() + 5
+            while time.time() < end and not warns:
+                qapp.processEvents()
+                time.sleep(0.02)
+            check("run_tool reports crashing tool output and restarts",
+                  bool(warns) and "boom line" in warns[0][1] and restarts[0] == 1, str(warns))
+
+            # shutdown() cleanly terminates live _update_proc and self.proc without firing callbacks.
+            warns.clear()
+            notes_after: list = []
+            app._notify = lambda *a, **kw: notes_after.append(a)
+            C.module_command = lambda *a: (sys.executable, [str(sleeper)])
+            app.run_data_update()
+            app.run_tool("tools.calibrate")
+            time.sleep(0.15)
+            qapp.processEvents()
+            notes_after.clear()
+            warns.clear()
+            uproc, tproc = app._update_proc, app.proc
+            app.shutdown()
+            qapp.processEvents()
+            from PySide6.QtCore import QProcess
+            check("shutdown stops live _update_proc and self.proc without post-quit callbacks",
+                  uproc is not None and uproc.state() == QProcess.NotRunning
+                  and tproc is not None and tproc.state() == QProcess.NotRunning
+                  and not warns and not notes_after,
+                  f"warns={warns}, notes={notes_after}")
+
+            # _resolve_active_map normalizes case and rejects traversal / nonexistent names.
+            check("_resolve_active_map normalizes case and rejects unsafe names",
+                  App._resolve_active_map("RIPARIA") == "riparia"
+                  and App._resolve_active_map("../../evil") in C.list_maps()
+                  and App._resolve_active_map("no_such_map") in C.list_maps())
+
+            # Unexpected _tracker_ended clears overlays and sets tracker=None.
+            app2 = App(qapp)
+            try:
+                fake_tr = app2.tracker
+                fake_tr._stop = False
+                app2._shutting_down = False
+                app2.map_screen_open = True
+                app2._tracker_ended(fake_tr)
+                check("_tracker_ended clears tracker reference and map_screen_open",
+                      app2.tracker is None and not app2.map_screen_open
+                      and not app2.overlay.state.visible and not app2.map_overlay.state.visible)
+                fake_tr.stop()
+                fake_tr.wait(3000)
+            finally:
+                app2.shutdown()
+        finally:
+            C.module_command = real_cmd
+            shutil.rmtree(sub_tmp, ignore_errors=True)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print("\nALL PASSED" if failures == 0 else f"\n{failures} FAILED")

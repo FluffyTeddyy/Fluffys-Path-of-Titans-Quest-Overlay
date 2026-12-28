@@ -1821,28 +1821,16 @@ class App:
 
     def shutdown(self) -> None:
         self._shutting_down = True
-        if self._update_proc is not None:
-            p, self._update_proc = self._update_proc, None
-            try:
-                p.disconnect()
-            except RuntimeError:
-                pass
-            if p.state() != QProcess.NotRunning:
-                p.terminate()
-                if not p.waitForFinished(1500):
-                    p.kill()
-                    p.waitForFinished(1000)
-        if self.proc is not None:
-            p, self.proc = self.proc, None
-            try:
-                p.disconnect()
-            except RuntimeError:
-                pass
-            if p.state() != QProcess.NotRunning:
-                p.terminate()
-                if not p.waitForFinished(1500):
-                    p.kill()
-                    p.waitForFinished(1000)
+        for attr in ("_update_proc", "proc"):
+            p = getattr(self, attr, None)
+            if p is not None:
+                setattr(self, attr, None)
+                p.blockSignals(True)
+                if p.state() != QProcess.NotRunning:
+                    p.terminate()
+                    if not p.waitForFinished(1500):
+                        p.kill()
+                        p.waitForFinished(1000)
         self.leave_party(wait_ms=1500)
         self.stop_workers()
         for w in self._stragglers:

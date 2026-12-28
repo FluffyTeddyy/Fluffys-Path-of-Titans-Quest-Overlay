@@ -42,6 +42,7 @@ class _MockRelay(socketserver.ThreadingMixIn, http.server.HTTPServer):
 
     def __init__(self):
         self.rooms: dict[str, dict[str, dict]] = {}
+        self.full_hits: list[dict] = []
         self.lock = threading.Lock()
         super().__init__(("127.0.0.1", 0), _Handler)
 
@@ -58,9 +59,30 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self.send_header("Location", "http://127.0.0.1:1/secret")
             self.end_headers()
             return
-        if self.path == "/full":
+        if self.path.startswith("/full/"):
+            with self.server.lock:
+                self.server.full_hits.append(body)
             raw = json.dumps({"error": "room full"}).encode("utf-8")
             self.send_response(403)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+            return
+        if self.path.startswith("/malformed/"):
+            out = {
+                "members": [
+                    "not-a-dict",
+                    {"id": "stale", "name": "Stale", "map": "riparia", "x": 1, "y": 1, "age_ms": 99_000},
+                    {"id": "badage", "name": "BadAge", "map": "riparia", "x": 1, "y": 1, "age_ms": "nope"},
+                    {"id": "badxy", "name": "BadXY", "map": "<img src=x>", "x": "oops", "y": 2, "color": "red",
+                     "age_ms": 100},
+                    {"id": "good", "name": "GoodFriend", "map": "riparia", "x": 500, "y": 600, "color": "#7cff6b",
+                     "age_ms": 100},
+                ]
+            }
+            raw = json.dumps(out).encode("utf-8")
+            self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
@@ -177,6 +199,38 @@ def main() -> int:
         except urllib.error.HTTPError as e:
             impersonate_blocked = e.code == 403
         check("peer cannot kick another member without their token", impersonate_blocked)
+
+        # End-to-end PartyWorker: fatal 403 room full stops immediately without sending a leave POST.
+        full_status: list[str] = []
+        wf = PartyWorker(f"{url}/full", code, "Latecomer", lambda: pos_a)
+        wf.status_changed.connect(full_status.append)
+        wf.start()
+        wf.wait(3000)
+        QCoreApplication.processEvents()
+        with srv.lock:
+            fh = list(srv.full_hits)
+        check("PartyWorker exits immediately on 403 room full without leave POST",
+              not wf.isRunning() and len(fh) == 1 and not fh[0].get("leave")
+              and any("16 players" in s for s in full_status), f"{len(fh)} hits, {full_status}")
+
+        # End-to-end PartyWorker: malformed/stale entries don't break valid peers in the same payload.
+        mal_got: list = []
+        wm = PartyWorker(f"{url}/malformed", code, "Tester", lambda: pos_a)
+        wm.members_changed.connect(mal_got.append)
+        wm.start()
+        try:
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline and not any(mal_got):
+                QCoreApplication.processEvents()
+                time.sleep(0.05)
+        finally:
+            wm.stop()
+            wm.wait(3000)
+        ms = next((x for x in mal_got if x), [])
+        by_id = {m.id: m for m in ms}
+        check("malformed relay entries sanitized while valid peer still arrives",
+              set(by_id) == {"badxy", "good"} and by_id["badxy"].x is None and by_id["badxy"].map == ""
+              and by_id["badxy"].color == "#3fd2ff" and by_id["good"].x == 500.0, str(by_id))
     finally:
         wa.stop()
         wb.stop()
@@ -213,6 +267,48 @@ def main() -> int:
     err_full = urllib.error.HTTPError("https://r/room/1", 403, "Forbidden", {}, io.BytesIO(b'{"error": "room full"}'))
     msg_full, fatal_full = _friendly_error(err_full)
     check("room-full 403 yields clear fatal message", fatal_full and "16 players" in msg_full, msg_full)
+
+    # Regression: real Cloudflare Worker relay/src/index.js behavior (if node is installed).
+    import shutil
+    import subprocess
+    if shutil.which("node"):
+        src = (C.ROOT / "relay" / "src" / "index.js").read_text(encoding="utf-8")
+        harness = (
+            src.replace('import { DurableObject } from "cloudflare:workers";',
+                        'class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }')
+               .replace("export default {", "const defaultExport = {")
+               .replace("export class ", "class ")
+            + """
+(async () => {
+  const room = new PartyRoom(null, null);
+  const env = { PARTY_ROOM: { getByName: () => room } };
+  const post = (body, p = '/room/1234567890abcdef') =>
+    defaultExport.fetch(new Request('https://x.dev' + p, { method: 'POST', body: typeof body === 'string' ? body : JSON.stringify(body) }), env);
+  if ((await defaultExport.fetch(new Request('https://x.dev/room/1234567890abcdef', { method: 'GET' }), env)).status !== 405) throw '405';
+  if ((await post({ id: 'a' }, '/room/bad')).status !== 400) throw 'bad room';
+  if ((await post('x'.repeat(2100))).status !== 413) throw '413';
+  if ((await post({ id: [] })).status !== 400) throw 'array id';
+  const r2 = await post({ id: 'p1', token: 'tok1', name: 'Alice', map: 'riparia', x: 10, y: 20 });
+  const j2 = await r2.json();
+  if (r2.status !== 200 || j2.members[0].token !== undefined) throw 'sync';
+  if ((await post({ id: 'p1', token: 'bad', name: 'X' })).status !== 403) throw 'spoof';
+  if ((await post({ id: 'p1', token: 'bad', leave: true })).status !== 403) throw 'kick';
+  const r5 = await post({ id: 'p2', token: 'tok2', name: 'Bob', map: '<img src=x>', x: 1, y: 2 });
+  const bob = (await r5.json()).members.find(m => m.id === 'p2');
+  if (bob.map !== '' || bob.x !== null) throw 'map sanitize';
+  for (let i = 3; i <= 16; i++) await post({ id: 'p' + i, token: 't' + i, name: 'U' + i });
+  const full = await post({ id: 'p17', token: 't17', name: 'Spy' });
+  const fj = await full.json();
+  if (full.status !== 403 || fj.members !== undefined) throw 'full leak';
+  if ((await post({ id: 'p1', token: 'tok1', leave: true })).status !== 200 || room.members.has('p1')) throw 'leave';
+  room._prune(Date.now() + 20000);
+  if (room.members.size !== 0) throw 'ttl prune';
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+        )
+        res = subprocess.run(["node"], input=harness, text=True, capture_output=True, timeout=15)
+        check("relay/src/index.js Worker enforces auth, limits, sanitization and TTL",
+              res.returncode == 0, res.stderr.strip())
 
     # Regression: Quest Editor loads a map and escapes objective tooltips cleanly without crashing.
     from tools.quest_editor import Editor

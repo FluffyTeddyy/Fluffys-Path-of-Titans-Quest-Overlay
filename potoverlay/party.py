@@ -233,13 +233,19 @@ class PartyWorker(QThread):
                     mid = str(m.get("id") or "")[:32]
                     if not mid or mid == self.client_id:
                         continue
-                    age_s = float(m.get("age_ms") or 0) / 1000.0
+                    try:
+                        age_s = float(m.get("age_ms") or 0) / 1000.0
+                    except (ValueError, TypeError):
+                        continue
                     if not math.isfinite(age_s) or age_s > MEMBER_STALE_S:
                         continue
                     age_s = max(0.0, age_s)
                     mx, my = m.get("x"), m.get("y")
-                    fx = float(mx) if mx is not None else None
-                    fy = float(my) if my is not None else None
+                    try:
+                        fx = float(mx) if mx is not None else None
+                        fy = float(my) if my is not None else None
+                    except (ValueError, TypeError):
+                        fx = fy = None
                     if fx is not None and fy is not None and not (math.isfinite(fx) and math.isfinite(fy)):
                         fx = fy = None
                     mmap = str(m.get("map") or "").strip()

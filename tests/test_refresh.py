@@ -119,8 +119,60 @@ def test_worker_refresh() -> None:
 
 
 def test_hotkey() -> None:
-    print("F9 hotkey")
-    from potoverlay.winutil import GlobalHotkey
+    print("hotkeys (parse, register, stop race, App._register_hotkeys)")
+    from potoverlay.winutil import GlobalHotkey, MOD_ALT, MOD_CONTROL, MOD_SHIFT, parse_hotkey
+
+    check("parse_hotkey parses combos",
+          parse_hotkey("ctrl+shift+o") == (MOD_CONTROL | MOD_SHIFT, ord("O"))
+          and parse_hotkey("alt+F24") == (MOD_ALT, 0x70 + 23))
+    bad_specs = ("", "ctrl", "ctrl+shift", "F0", "F25", "ctrl+bad")
+    bad_rejected = 0
+    for sp in bad_specs:
+        try:
+            parse_hotkey(sp)
+        except ValueError:
+            bad_rejected += 1
+    check("parse_hotkey rejects invalid specs", bad_rejected == len(bad_specs), f"{bad_rejected}/{len(bad_specs)}")
+
+    # Immediate start+stop race must exit cleanly without leaking registration.
+    hk_race = GlobalHotkey("ctrl+alt+shift+F23")
+    hk_race.stop()
+    check("immediate GlobalHotkey start+stop exits thread cleanly", not hk_race._thread.is_alive())
+
+    # Duplicate hotkey sets .failed, and releasing allows re-registering.
+    hk1 = GlobalHotkey("ctrl+alt+shift+F23")
+    try:
+        if hk1.registered.wait(2):
+            hk2 = GlobalHotkey("ctrl+alt+shift+F23")
+            check("duplicate hotkey sets failed event", hk2.failed.wait(2) and not hk2.registered.is_set())
+            hk2.stop()
+        else:
+            print("  skip duplicate hotkey check (combo unavailable)")
+    finally:
+        hk1.stop()
+
+    # App._register_hotkeys swaps changed specs, clears empty specs, and survives invalid specs.
+    dummy = A.App.__new__(A.App)
+    dummy.cfg = {"toggle_hotkey": "ctrl+alt+shift+F22", "refresh_hotkey": "bad+key"}
+    dummy.hotkey = None
+    dummy.refresh_hotkey = None
+    dummy.toggle_overlay = lambda: None
+    dummy.refresh_quests = lambda: None
+    try:
+        dummy._register_hotkeys()
+        first_hk = dummy.hotkey
+        check("_register_hotkeys binds valid hotkey and survives invalid spec",
+              first_hk is not None and dummy.refresh_hotkey is None)
+        dummy.cfg["toggle_hotkey"] = ""
+        dummy._register_hotkeys()
+        check("_register_hotkeys clears hotkey when set to empty",
+              dummy.hotkey is None and not first_hk._thread.is_alive())
+    finally:
+        if dummy.hotkey:
+            dummy.hotkey.stop()
+        if dummy.refresh_hotkey:
+            dummy.refresh_hotkey.stop()
+
     hk = GlobalHotkey("F9")
     ok = hk.registered.wait(2)
     if not ok and hk.failed.is_set():

@@ -179,6 +179,39 @@ def main() -> int:
               and v.legend_pos[0] > corner[0] and v.legend_pos[1] > corner[1], f"{v.legend} at {v.legend_pos}")
     hidden_during = [s for t, k, s in log if k == "minimap" and 4.5 < t < 6 and s.visible]
     check("minimap overlay hidden while the map is open", not hidden_during, f"{len(hidden_during)} visible")
+
+    # Regression: party position timestamp stays fresh while the big map is open, and set_map()
+    # while on the map screen exits map mode cleanly and clears active quests.
+    tr2 = A.TrackerWorker(cfg, db)
+    tr2.set_active(groups)
+    tr2.position = {"map": "riparia", "player": np.array([1709.0, 1524.0]), "time": time.monotonic() - 20.0}
+    sw2, views2 = [], []
+    tr2.map_screen.connect(sw2.append)
+    tr2.view_ready.connect(views2.append)
+    T0 = time.perf_counter() - 3.0  # start right in the "map" phase
+    pos_refreshed = [False]
+    switched_sent = [False]
+
+    def probe_step():
+        if tr2.position and time.monotonic() - tr2.position["time"] < 2.0:
+            pos_refreshed[0] = True
+        if len(views2) >= 2 and sw2 and sw2[-1] is True and not switched_sent[0]:
+            switched_sent[0] = True
+            tr2.set_map("gondwa", QuestDB("gondwa"))
+
+    tmr = QTimer()
+    tmr.timeout.connect(probe_step)
+    tmr.start(100)
+    tr2.start()
+    QTimer.singleShot(3500, app.quit)
+    app.exec()
+    tmr.stop()
+    tr2.stop()
+    tr2.wait(5000)
+    check("big-map keeps Party position timestamp fresh", pos_refreshed[0])
+    check("set_map while big map open leaves map screen and clears active quests",
+          switched_sent[0] and sw2[-1] is False and views2 and not views2[-1].visible and tr2.active == [],
+          f"switches={sw2}, active={len(tr2.active)}")
     print("\nALL PASSED" if failures == 0 else f"\n{failures} FAILED")
     return 1 if failures else 0
 

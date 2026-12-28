@@ -9,7 +9,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QCoreApplication
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 from potoverlay import config as C
 import potoverlay.updates as U
@@ -37,7 +37,7 @@ def wait_for(app, checker, seconds=3.0):
 
 
 def main() -> int:
-    app = QCoreApplication(sys.argv)
+    app = QApplication.instance() or QApplication(sys.argv)
     tmp = Path(tempfile.mkdtemp(prefix="potoverlay_check_"))
     C.QUESTS_DIR, C.DATA_DIR = tmp / "quests", tmp
     db = QuestDB("riparia", data_updated_at="2026-10-20T14:11:46Z")
@@ -49,6 +49,7 @@ def main() -> int:
     check("app reads it", U.local_data_date() == "2026-10-20T14:11:46Z", U.local_data_date())
 
     print("update check")
+    real_remote = U.remote_data_date
     U.remote_data_date = lambda timeout=15.0: "2026-11-12T23:08:25Z"
     got = wait_for(app, U.UpdateChecker())
     check("newer data on Potservers -> notification", got == [("2026-11-12T23:08:25Z", "2026-10-20T14:11:46Z")],
@@ -107,6 +108,94 @@ def main() -> int:
         raise OSError("no internet")
     got = run_checker(no_internet)
     check("offline -> error with the reason", got == [("error", "", "no internet")], str(got))
+
+    print("updates.py redirect/size guards, corrupt local date, and download_maps()")
+    import io
+    import shutil
+    import urllib.request
+
+    # Corrupt quest JSON is skipped and min(dates) is returned across valid maps.
+    (C.QUESTS_DIR / "corrupt.json").write_text("{broken", encoding="utf-8")
+    QuestDB("gondwa", data_updated_at="2026-09-01T00:00:00Z").save(C.quest_file("gondwa"))
+    check("local_data_date skips corrupt JSON and picks oldest date",
+          U.local_data_date() == "2026-09-01T00:00:00Z", U.local_data_date())
+
+    # _SameHostRedirect blocks non-HTTPS and cross-host redirects.
+    redir = U._SameHostRedirect()
+    req = urllib.request.Request(U.QUESTS_URL)
+    blocked = 0
+    for target in ("http://potservers.net/api/v1/quests", "https://evil.example/quests", "file:///C:/win.ini"):
+        try:
+            redir.redirect_request(req, None, 302, "Found", {}, target)
+        except ValueError:
+            blocked += 1
+    check("_SameHostRedirect blocks http, cross-host and file redirects", blocked == 3, f"{blocked}/3")
+
+    # remote_data_date caps response size.
+    real_opener = U._OPENER
+
+    class _HugeResp(io.BytesIO):
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            self.close()
+
+    class _FakeOpener:
+        def open(self, request, timeout=15.0):
+            return _HugeResp(b"x" * (U.MAX_QUESTS_LIST_BYTES + 5))
+
+    U._OPENER = _FakeOpener()
+    U.remote_data_date = real_remote
+    try:
+        try:
+            U.remote_data_date()
+            capped = False
+        except ValueError:
+            capped = True
+    finally:
+        U._OPENER = real_opener
+    check("remote_data_date rejects oversized response", capped)
+
+    # download_maps() deduplication, partial offline resilience, and first-run failure hints.
+    import potoverlay.app as A
+    import tools.fetch_potservers as FP
+    saved_maps_dir = C.MAPS_DIR
+    C.MAPS_DIR = tmp / "maps"
+    C.MAPS_DIR.mkdir(exist_ok=True)
+    real_fetch_map = FP.fetch_map
+    real_exec = QMessageBox.exec
+    seen_calls: list[tuple[str, bool]] = []
+    shown_boxes: list[str] = []
+    QMessageBox.exec = lambda self: (shown_boxes.append(self.text()), 0)[1]
+    try:
+        FP.fetch_map = lambda name, refresh, image=False: seen_calls.append((name, image))
+        ok_partial = A.download_maps(outdated=["riparia"], missing=["riparia", "gondwa_tlc"])
+        check("download_maps deduplicates targets and passes image=True only for outdated",
+              ok_partial and seen_calls == [("riparia", True), ("gondwa_tlc", False)], str(seen_calls))
+
+        def fail_net(name, refresh, image=False):
+            raise OSError("network unreachable")
+
+        FP.fetch_map = fail_net
+        check("download_maps partial update returns True when offline",
+              A.download_maps(missing=["gondwa_tlc"]) is True)
+
+        shown_boxes.clear()
+        check("download_maps first-run failure returns False and shows internet hint",
+              A.download_maps() is False and bool(shown_boxes) and "internet" in shown_boxes[-1].lower())
+
+        def fail_perm(name, refresh, image=False):
+            raise PermissionError("Access is denied")
+
+        FP.fetch_map = fail_perm
+        shown_boxes.clear()
+        check("download_maps permission failure suggests moving out of protected folders",
+              A.download_maps() is False and bool(shown_boxes) and "Documents/Program Files" in shown_boxes[-1])
+    finally:
+        FP.fetch_map = real_fetch_map
+        QMessageBox.exec = real_exec
+        C.MAPS_DIR = saved_maps_dir
+        shutil.rmtree(tmp, ignore_errors=True)
 
     print("\nALL PASSED" if failures == 0 else f"\n{failures} FAILED")
     return 1 if failures else 0
