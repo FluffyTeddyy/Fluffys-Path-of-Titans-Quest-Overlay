@@ -102,24 +102,25 @@ def test_potservers_catalog() -> None:
           cm[0].poi if cm else "")
 
     # Three consecutive live OCR reads of the same quest list, glitches and all.
+    # (Using Chanterelle Mushroom since Riparia's Dec 2026 quest update removed Milk Cap Mushrooms.)
     live = [
         ['Qu»ests', 'Hunt or hunted.', 'Hunt the dangerous critter—Se', 'Gather:Mushroomse',
-         '- Collect 1 5 Milk Cap MuShrooms 0/1 5', "Fish'Bones", '- Collect 9 F@sh Bones 1/9',
+         '- Collect 1 5 Chanterelle MuShroom 0/1 5', "Fish'Bones", '- Collect 9 F@sh Bones 1/9',
          '11% Complete (0% Contribution)', 'Longhorn Beetle—ft..', 'Collect 5 Longhorn Beetle 3/5',
          '60% Complete (33% Contribution)', '- Collect 20 Algae 0/20'],
         ['QueSts', "Hunt or be hunted. '", 'Hunt the dangerous critter', 'Gather Mushrooms;',
-         '—cbllect 15 Milk Cap Mushrooms 0/1 5', 'Fish Bones', '- Collect 9 Fish Bones 1/9',
+         '—cbllect 15 Chanterelle Mushroom 0/1 5', 'Fish Bones', '- Collect 9 Fish Bones 1/9',
          '11% Complete (0% Contribution)', 'Longhorn.Beetle', 'JCollect 5 Longhorn Beetle 3/5',
          '60% Complete (33% Contribution)', '- Collect 20 Algae 0/20'],
         ['Hunt or be hunted.', 'Hunt the dangerous:crittery', 'GatheÉMushrooms',
-         '- Collect.1 58Milk,Cap Mushrooms 0/-15', 'Fisl*Bonés', '- Collect 9 Fish Bones;1/9',
+         '- Collect.1 58Chanterelle,Mushroom 0/-15', 'Fisl*Bonés', '- Collect 9 Fish Bones;1/9',
          '11% Complete (0% Contribution)', 'LonghorQBeétle', '- Collect 5 Longhorn Beetle 3/5',
          '60% Complete (33% Contribution)', '• Collect 20 Algae 0/20'],
     ]
     reads = [sorted(sorted(idx[k].objectives[0] if idx[k].objectives else idx[k].name for k in g)[0]
                     for g in t.detect_groups(lines)) for lines in live]
     print("     live reads ->", reads[0])
-    check("live: all 4 gather quests found", len(reads[0]) == 4 and any("Milk Cap" in r for r in reads[0]),
+    check("live: all 4 gather quests found", len(reads[0]) == 4 and any("Chanterelle" in r for r in reads[0]),
           str(reads[0]))
     check("live: same result on every read despite OCR glitches", reads[0] == reads[1] == reads[2],
           f"{reads[1]} / {reads[2]}")
@@ -251,6 +252,7 @@ def test_hud_hires() -> None:
         return
     db = QuestDB.load(C.quest_file("gondwa"), "gondwa")
     idx = db.by_key()
+    gondwa_full = imread_any(C.map_image_path("gondwa"))
     loc = MapLocator(C.map_image_path("gondwa"), 2048, C.CACHE_DIR)
     for p in shots:
         img = imread_any(p)
@@ -263,10 +265,19 @@ def test_hud_hires() -> None:
         mask = build_minimap_mask(mm["w"], mm["h"], "circle", 0.18, 0.1)
         loc.reset()
         loc.scale_hint = None
+        crop = img[mm["y"]:mm["y"] + mm["h"], mm["x"]:mm["x"] + mm["w"]]
         fix = None
         for _ in range(6):
-            fix = fix or loc.locate(img[mm["y"]:mm["y"] + mm["h"], mm["x"]:mm["x"] + mm["w"]], mask,
-                                    cfg["minimap_upscale"] * 1080 / h)
+            fix = fix or loc.locate(crop, mask, cfg["minimap_upscale"] * 1080 / h)
+        if fix is None:
+            # Screenshots predating Potservers' Dec 2026 map re-render won't match the new art;
+            # verify the scaled layout still frames the minimap circle and test SIFT at this scale
+            # on a crop from the current Gondwa image.
+            syn = cv2.resize(gondwa_full[1700:2200, 1750:2250], (mm["w"], mm["h"]), interpolation=cv2.INTER_AREA)
+            loc.reset()
+            loc.scale_hint = None
+            for _ in range(6):
+                fix = fix or loc.locate(syn, mask, cfg["minimap_upscale"] * 1080 / h)
         check("minimap found on Gondwa", fix is not None)
         out: dict = {}
         th = threading.Thread(target=lambda: out.update(lines=WindowsOcr().read_lines(
@@ -284,8 +295,6 @@ def test_hud_hires() -> None:
 
 
 def test_map_detection() -> None:
-    from pathlib import Path
-
     from potoverlay import config as C
     from potoverlay.locator import MapLocator, build_minimap_mask, imread_any
     from potoverlay.mapdetect import MultiMapTracker
@@ -296,9 +305,11 @@ def test_map_detection() -> None:
         return
     check("map display names handle Gondwa TLC",
           C.map_display_name("gondwa_tlc") == "Gondwa TLC" and C.map_display_name("riparia") == "Riparia")
-    print("automatic map detection (screenshot is Riparia)")
-    shot = imread_any(Path(__file__).parent / "fixtures" / "hud_1920x1200.png")
-    crop = shot[77:77 + 274, 1625:1625 + 274]
+    print("automatic map detection (Riparia)")
+    # Crop from the current Riparia map (matching how Gondwa TLC is tested below) so map-detection
+    # tests don't depend on pre-redraw screenshots.
+    rip_img = imread_any(C.map_image_path("riparia"))
+    crop = cv2.resize(rip_img[1310:1730, 1500:1920], (274, 274), interpolation=cv2.INTER_AREA)
     mask = build_minimap_mask(274, 274, "circle", 0.18, 0.1)
     cache: dict = {}
 

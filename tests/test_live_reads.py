@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 from potoverlay import config as C
-from potoverlay.quests import ActiveQuestTracker, QuestDB
+from potoverlay.quests import ActiveQuestTracker, Quest, QuestDB
 from tests.replay_log import replay
 
 # The list at the end (a session at Coastland Swamp; its quests are known since the place is matched by name)
@@ -31,6 +31,13 @@ def main() -> int:
         return 0
     reads = json.loads(path.read_text(encoding="utf-8"))
     db = QuestDB.load(C.quest_file("riparia"), "riparia")
+    # This fixture was recorded before Riparia's Dec 2026 quest update removed Crag Bluffs'
+    # Milk Cap Mushrooms quest; restore that single entry in-memory so the historical OCR replay
+    # tests objective matching against the catalog as it existed during that session.
+    if not any("milk cap" in o.lower() for q in db.quests for o in q.objectives):
+        db.quests.append(Quest("Gather Mushrooms", [(1000.0, 1000.0)],
+                               id="fixture_crag_bluffs_milk_cap", poi="Crag Bluffs",
+                               objectives=["Collect 15 Milk Cap Mushrooms"]))
     print(f"replaying {len(reads)} real reads")
     churn, final = replay(reads, db)
     check("ends with exactly the quests on screen", set(final) == EXPECTED, str(final))

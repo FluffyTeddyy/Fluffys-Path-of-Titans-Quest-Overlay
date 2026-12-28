@@ -57,6 +57,25 @@ class FakeGrabber:
         pass
 
 
+def _patch_minimap(hud: np.ndarray, full: np.ndarray, mm: dict, center_full: tuple[float, float],
+                   span_full: int = 420) -> np.ndarray:
+    """Replace the minimap circle in a pre-redraw HUD screenshot with a crop from the current map
+    image at `center_full` so minimap tracking exercises real SIFT matching against the current map."""
+    import cv2
+
+    out = hud.copy()
+    cx, cy = int(round(center_full[0])), int(round(center_full[1]))
+    half = span_full // 2
+    patch = full[cy - half:cy + half, cx - half:cx + half]
+    w, h = mm["w"], mm["h"]
+    resized = cv2.resize(patch, (w, h), interpolation=cv2.INTER_AREA)
+    mask = np.zeros((h, w), np.uint8)
+    cv2.circle(mask, (w // 2, h // 2), int(min(w, h) * 0.45), 255, -1)
+    roi = out[mm["y"]:mm["y"] + h, mm["x"]:mm["x"] + w]
+    roi[mask > 0] = resized[mask > 0]
+    return out
+
+
 def main() -> int:
     import cv2
     cv2.setNumThreads(2)  # same CPU limit as the real app
@@ -73,6 +92,9 @@ def main() -> int:
     C.DATA_DIR = Path(tempfile.mkdtemp(prefix="potoverlay_modes_"))  # keep the learned title bar out of data/
     cfg = C.load_config()
     C.apply_layout(cfg, 1920, 1200)
+    # Refresh HUD's minimap circle from the current Riparia map at Big Tree Overlook (1709, 1524)
+    # so the pre-redraw fixture still tracks against the current map image.
+    frames["hud"] = _patch_minimap(HUD, full, cfg["minimap"], (1709.0, 1524.0))
     # Independent of your own tray choices in config.json:
     cfg.update(only_when_game_focused=False, active_map="riparia", auto_detect_map=False,
                map_screen_mode=True, map_screen_fps=12, tracking_fps=10, show_all_quests=False)
@@ -88,7 +110,7 @@ def main() -> int:
     tr.state_ready.connect(lambda s: log.append((time.perf_counter() - T0, "minimap", s)))
     tr.view_ready.connect(lambda s: log.append((time.perf_counter() - T0, "view", s)))
     switches = []
-    tr.map_screen.connect(lambda on: switches.append((round(time.perf_counter() - T0, 1), on)))
+    tr.map_screen.connect(lambda on: switches.append((round(time.perf_counter() - T0, 2), on)))
     tr.start()
     QTimer.singleShot(12500, app.quit)
     app.exec()
