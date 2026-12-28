@@ -14,13 +14,14 @@ import argparse
 import json
 import re
 import sys
+import threading
 import time
 import urllib.error
-import urllib.parse
 import urllib.request
 from pathlib import Path
 
 from potoverlay import config as C
+from potoverlay.netutil import check_https_host, host_opener
 
 BASE = "https://potservers.net/api/v1"
 ALLOWED_HOST = "potservers.net"
@@ -35,28 +36,30 @@ _last = 0.0
 
 def check_url(url: str) -> str:
     """Only HTTPS requests to Potservers itself (never http://, file://, or another host)."""
-    u = urllib.parse.urlsplit(url)
-    if u.scheme != "https" or (u.hostname or "").lower() != ALLOWED_HOST:
-        raise ValueError(f"refusing unexpected URL: {url!r}")
-    return url
+    return check_https_host(url, ALLOWED_HOST)
 
 
-class _SameHostRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        check_url(urllib.parse.urljoin(req.full_url, newurl))
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+_OPENER = host_opener(ALLOWED_HOST)
 
 
-_OPENER = urllib.request.build_opener(_SameHostRedirect())
+def _sleep_cancel(seconds: float, cancel: threading.Event | None) -> None:
+    if seconds <= 0:
+        return
+    if cancel is not None:
+        if cancel.wait(seconds):
+            raise InterruptedError("cancelled")
+    else:
+        time.sleep(seconds)
 
 
-def fetch(url: str, retries: int = 4) -> bytes:
+def fetch(url: str, retries: int = 4, cancel: threading.Event | None = None) -> bytes:
     global _last
     check_url(url)
     for attempt in range(retries):
+        if cancel is not None and cancel.is_set():
+            raise InterruptedError("cancelled")
         wait = MIN_INTERVAL - (time.monotonic() - _last)
-        if wait > 0:
-            time.sleep(wait)
+        _sleep_cancel(wait, cancel)
         _last = time.monotonic()
         try:
             with _OPENER.open(urllib.request.Request(url, headers=HEADERS), timeout=120) as r:
@@ -64,12 +67,12 @@ def fetch(url: str, retries: int = 4) -> bytes:
         except urllib.error.HTTPError as e:
             if e.code == 429 or e.code >= 500:
                 if attempt + 1 < retries:
-                    time.sleep(10 * (attempt + 1))
+                    _sleep_cancel(10 * (attempt + 1), cancel)
                 continue
             raise
         except urllib.error.URLError:
             if attempt + 1 < retries:
-                time.sleep(5 * (attempt + 1))
+                _sleep_cancel(5 * (attempt + 1), cancel)
     raise RuntimeError(f"giving up on {url}")
 
 
@@ -95,14 +98,23 @@ def _image_url(map_json: Path) -> str | None:
         return None
 
 
-def fetch_map(name: str, refresh: bool, image: bool = False) -> None:
+def fetch_map(name: str, refresh: bool, image: bool = False, retries: int = 4,
+              cancel: threading.Event | None = None) -> None:
     """`image`: download the picture again even if its URL looks unchanged (it's outdated)."""
+    def _get(url: str) -> bytes:
+        if retries == 4 and cancel is None:
+            return fetch(url)
+        try:
+            return fetch(url, retries=retries, cancel=cancel)
+        except TypeError:
+            return fetch(url)
+
     path = RAW / f"map_{name}.json"
     old_url = _image_url(path)
     raw_bytes = None
     if refresh or image or not path.exists():
         print(f"[{name}] map data...", flush=True)
-        raw_bytes = fetch(f"{BASE}/maps/{name}")
+        raw_bytes = _get(f"{BASE}/maps/{name}")
         url = _image_url_from_bytes(raw_bytes)
     else:
         url = old_url
@@ -113,7 +125,7 @@ def fetch_map(name: str, refresh: bool, image: bool = False) -> None:
         if not url:
             raise ValueError(f"no 4096px webp image URL in {path.name}")
         print(f"[{name}] map image 4096px...", flush=True)
-        save(out, fetch(url))
+        save(out, _get(url))
         print(f"[{name}] saved {out.name} ({out.stat().st_size / 1e6:.1f} MB)", flush=True)
     elif refresh:
         print(f"[{name}] map image unchanged, kept", flush=True)

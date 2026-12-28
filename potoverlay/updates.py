@@ -6,12 +6,12 @@ from __future__ import annotations
 import json
 import logging
 import threading
-import urllib.parse
 import urllib.request
 
 from PySide6.QtCore import QObject, Signal
 
 from . import config as C
+from .netutil import SameHostRedirect
 
 log = logging.getLogger(__name__)
 QUESTS_URL = "https://potservers.net/api/v1/quests"
@@ -20,13 +20,9 @@ MAX_QUESTS_LIST_BYTES = 10 * 1024 * 1024
 HEADERS = {"User-Agent": "pot-quest-overlay/0.1 (personal minimap overlay)"}
 
 
-class _SameHostRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        target = urllib.parse.urljoin(req.full_url, newurl)
-        u = urllib.parse.urlsplit(target)
-        if u.scheme != "https" or (u.hostname or "").lower() != ALLOWED_HOST:
-            raise ValueError(f"refusing redirect to {target!r}")
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+class _SameHostRedirect(SameHostRedirect):
+    def __init__(self):
+        super().__init__(ALLOWED_HOST)
 
 
 _OPENER = urllib.request.build_opener(_SameHostRedirect())

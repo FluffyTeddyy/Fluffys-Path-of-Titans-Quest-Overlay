@@ -16,11 +16,6 @@ import numpy as np
 log = logging.getLogger(__name__)
 
 
-def list_monitors() -> list[dict]:
-    with mss.mss() as sct:
-        return [dict(m) for m in sct.monitors]
-
-
 # ---------- DXGI Desktop Duplication (Windows 8+, built-in dxgi.dll + d3d11.dll) ----------
 
 class _GUID(ctypes.Structure):

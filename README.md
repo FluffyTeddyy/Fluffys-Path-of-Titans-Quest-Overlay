@@ -69,6 +69,10 @@ Every spawn of the seven nest materials (bones, branches, kelp, mud, reeds, rock
 
 On the control panel's **Places** page: **Points of interest** puts a gold star with its name on every named area of the map (Riparia, Gondwa, Gondwa TLC and Panjura, including Panjura's waystones and havens), and a smaller star with its name on each landmark you can discover inside them. **Lookouts** puts an eye on every lookout tree you can climb (Gondwa, Gondwa TLC and Riparia; none are listed for Panjura yet). Both show on the minimap and the in-game map.
 
+### Party position sharing
+
+On the control panel's **Party** page: create a room to get a short code (such as `REX-K7M4P2`) and share it with friends (up to 16 players per room), or enter a friend's code to join theirs. Friends on the same map appear on your minimap and in-game map with their display name, their own colour, a legend entry and an edge arrow when they are off the minimap. Nothing is sent over the network unless you join a room.
+
 ### One control panel
 
 Click the overlay's icon in the system tray for the control panel: what it's doing right now, your active quests with their marker colours, and every option on its own page (quests, food & water, places, fish buffs, map, party, settings).
@@ -122,6 +126,12 @@ It only looks at your screen, like a screenshot, and draws on top of it. It does
 <summary><b>Can people see the markers when I stream or share my screen?</b></summary>
 
 No. The markers are hidden from screen capture (OBS, Discord, screenshots), so only you see them.
+</details>
+
+<details>
+<summary><b>Does it send anything over the internet?</b></summary>
+
+Only when it checks GitHub for app updates or Potservers for map and quest updates (both can be turned off in `config.json`). Nothing about your gameplay is sent anywhere unless you join a **Party** room: while you are in a room, your display name, current map and map position are sent to the party relay so players with your room code can see you. Leaving the room stops it immediately, and rooms are kept only in memory and clear themselves after you leave.
 </details>
 
 <details>

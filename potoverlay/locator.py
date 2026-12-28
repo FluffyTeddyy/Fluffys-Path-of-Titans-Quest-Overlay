@@ -124,11 +124,6 @@ def _remove_old_caches(keep: Path, map_stem: str) -> None:
                 pass
 
 
-def fix_from_params(tx: float, ty: float, scale: float, angle: float) -> np.ndarray:
-    c, s = math.cos(angle) * scale, math.sin(angle) * scale
-    return np.array([[c, -s, tx], [s, c, ty]], np.float64)
-
-
 class MapLocator:
     def __init__(
         self,

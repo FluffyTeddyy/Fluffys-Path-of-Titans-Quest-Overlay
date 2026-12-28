@@ -11,10 +11,10 @@ from __future__ import annotations
 
 import sys
 import time
-import urllib.parse
 import urllib.request
 
 from potoverlay import config as C
+from potoverlay.netutil import host_opener
 from tools.fetch_potservers import save
 
 BASE = "https://vulnona.com/game/map/map/{name}/data_1.txt"
@@ -23,18 +23,7 @@ MAX_DATA_BYTES = 20 * 1024 * 1024
 MAPS = {"riparia": "Riparia", "gondwa": "Gondwa", "gondwa_tlc": "GondwaTLC", "panjura": "Panjura"}
 HEADERS = {"User-Agent": "pot-quest-overlay/0.1 (personal minimap overlay)"}
 RAW = C.DATA_DIR / "vulnona"
-
-
-class _SameHostRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        target = urllib.parse.urljoin(req.full_url, newurl)
-        u = urllib.parse.urlsplit(target)
-        if u.scheme != "https" or (u.hostname or "").lower() != ALLOWED_HOST:
-            raise ValueError(f"refusing redirect to {target!r}")
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
-
-
-_OPENER = urllib.request.build_opener(_SameHostRedirect())
+_OPENER = host_opener(ALLOWED_HOST)
 
 
 def main() -> int:

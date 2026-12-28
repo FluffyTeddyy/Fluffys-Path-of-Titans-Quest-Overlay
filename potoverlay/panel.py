@@ -778,7 +778,7 @@ class ControlPanel(QWidget):
         code_row.setSpacing(8)
         code_row.addWidget(label("Room code", "small"))
         self.party_code_edit = QLineEdit()
-        self.party_code_edit.setPlaceholderText("e.g. REX-4821")
+        self.party_code_edit.setPlaceholderText("e.g. REX-K7M4P2")
         self.party_code_edit.setMaxLength(24)
         self.party_code_edit.returnPressed.connect(self._join_party_clicked)
         code_row.addWidget(self.party_code_edit, 1)

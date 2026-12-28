@@ -275,11 +275,19 @@ class TrackerWorker(QThread):
         fresh = getattr(self, "_fresh", None)
         return fresh.project(to_screen, x0, y0, x1, y1) if fresh else []
 
-    def _legend(self, colors: dict) -> list:
+    def _legend(self, colors: dict, map_name: str = "") -> list:
         if not self.cfg["show_legend"]:
             return []
         water = [(freshwater.LABEL, freshwater.COLOR, "zone")] if getattr(self, "_fresh", None) else []
-        return sorted(colors.items()) + layer_legend(self._shown_layers()) + water
+        party = []
+        if map_name:
+            with self._lock:
+                party = sorted(
+                    ((m.name, m.color, "player") for m in self._party_members
+                     if m.map == map_name and m.x is not None and m.y is not None),
+                    key=lambda it: it[0].lower(),
+                )
+        return sorted(colors.items()) + party + layer_legend(self._shown_layers()) + water
 
     def _emit_view(self, view, locator: MapLocator, db: QuestDB, index: dict, player, mon: dict,
                    moving: bool = False) -> None:
@@ -301,7 +309,7 @@ class TrackerWorker(QThread):
             markers += layout_view_layer(view, locator, layer.points, mon["width"], mon["height"],
                                          k.label, k.color, k.style, names=layer.names)
         markers += self._party_view_markers(view, locator, db.map_name, mon["width"], mon["height"])
-        legend = self._legend(colors)
+        legend = self._legend(colors, db.map_name)
         vx0, vy0 = max(0.0, view.viewport[0]), max(0.0, view.viewport[1])
         vx1, vy1 = min(float(mon["width"]), view.viewport[2]), min(float(mon["height"]), view.viewport[3])
         zones = self._zones(lambda pts: locator.full_to_minimap(view.fix, pts), vx0, vy0, vx1, vy1)
@@ -679,7 +687,7 @@ class TrackerWorker(QThread):
                         n = len({it[1] for it in self.active if isinstance(it, tuple)} or {nm for _, nm in shown})
                         status = f"{n} active quest" + ("" if n == 1 else "s")
                     zones = self._zones(lambda pts: locator.full_to_minimap(f, pts), 0, 0, w, h)
-                    self.state_ready.emit(OverlayState(True, True, markers, status, self._legend(colors), zones=zones))
+                    self.state_ready.emit(OverlayState(True, True, markers, status, self._legend(colors, name), zones=zones))
                 else:
                     if maps.searching:
                         status = f"searching... (trying {C.map_display_name(maps.searching)})"
@@ -1754,6 +1762,10 @@ class App:
     def run_tool(self, module: str) -> None:
         if self.proc is not None and self.proc.state() != QProcess.NotRunning:
             return
+        self._panel_minimized_for_tool = False
+        if module == "tools.calibrate" and self.panel is not None and self.panel.isVisible():
+            self._panel_minimized_for_tool = True
+            self.panel.showMinimized()
         p = QProcess()
         p.setWorkingDirectory(str(C.ROOT))
         p.setProcessChannelMode(QProcess.MergedChannels)
@@ -1765,10 +1777,19 @@ class App:
         self.proc = p
         p.start(*C.module_command(module))
 
+    def _restore_panel_after_tool(self) -> None:
+        if getattr(self, "_panel_minimized_for_tool", False):
+            self._panel_minimized_for_tool = False
+            if self.panel is not None:
+                self.panel.showNormal()
+                self.panel.raise_()
+                self.panel.activateWindow()
+
     def _on_tool_error(self, proc: QProcess, module: str, err) -> None:
         if self._shutting_down or proc is not self.proc:
             return
         if err == QProcess.FailedToStart:
+            self._restore_panel_after_tool()
             msg = proc.errorString() or "couldn't start tool"
             log.error("Tool %s failed to start: %s", module, msg)
             self._warn("PoT Quest Overlay", f"Could not start {module}:\n{msg}")
@@ -1776,6 +1797,7 @@ class App:
     def _on_tool_finished(self, proc: QProcess, module: str, code: int, buf: list[str]) -> None:
         if self._shutting_down or proc is not self.proc:
             return
+        self._restore_panel_after_tool()
         if code != 0:
             tail = "".join(buf).strip().splitlines()[-8:]
             detail = "\n".join(tail) or f"exit code {code}"
@@ -1871,27 +1893,44 @@ def download_maps(outdated: list[str] | None = None, missing: list[str] | None =
     else:
         log.info("No map images yet: downloading them from Potservers")
         text = "Downloading the map images from Potservers (about 28 MB, only this once)…"
-    dlg = QProgressDialog(text, "", 0, 0)
+    cancel = threading.Event()
+    dlg = QProgressDialog(text, "Skip for now" if partial else "Cancel", 0, 0)
     dlg.setWindowTitle("PoT Quest Overlay")
-    dlg.setCancelButton(None)
     dlg.setMinimumWidth(420)
     dlg.setMinimumDuration(0)
+    dlg.canceled.connect(cancel.set)
     dlg.show()
     problem: list[str] = []
 
     def run():
         try:
             for name in targets:
-                fetch_potservers.fetch_map(name, False, image=name in outdated_set)
+                if cancel.is_set():
+                    return
+                try:
+                    fetch_potservers.fetch_map(name, False, image=name in outdated_set, retries=2, cancel=cancel)
+                except TypeError:
+                    fetch_potservers.fetch_map(name, False, image=name in outdated_set)
+        except InterruptedError:
+            return
         except Exception as e:
-            problem.append(str(e))
-            log.exception("Couldn't download the map images")
+            if not cancel.is_set():
+                problem.append(str(e))
+                log.exception("Couldn't download the map images")
     t = threading.Thread(target=run, name="map-download", daemon=True)
     t.start()
-    while t.is_alive():
+    while t.is_alive() and not cancel.is_set():
         QApplication.processEvents()
+        if dlg.wasCanceled():
+            cancel.set()
+            break
         t.join(0.05)
+    cancelled = cancel.is_set() or dlg.wasCanceled()
+    dlg.blockSignals(True)
     dlg.close()
+    if cancelled:
+        log.info("Map download %s by user", "skipped" if partial else "cancelled")
+        return partial
     if partial:
         return True  # logged already; tried again at the next start
     if problem or not C.list_maps():

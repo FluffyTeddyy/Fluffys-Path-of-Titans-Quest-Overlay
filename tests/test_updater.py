@@ -202,6 +202,53 @@ def main() -> int:
     check("interrupted map image refresh retries on next run",
           (tmp / "maps" / "riparia.webp").read_bytes() == b"v2 image")
 
+    # Shared netutil helpers and cancelable fetch().
+    import threading
+    import urllib.request
+    from potoverlay import netutil
+    check("netutil.check_https_host accepts exact HTTPS host",
+          netutil.check_https_host("https://potservers.net/api/v1/quests", "potservers.net")
+          == "https://potservers.net/api/v1/quests")
+    net_bad = 0
+    for bad in ("http://potservers.net/x", "https://evil.example/x", "file:///C:/win.ini"):
+        try:
+            netutil.check_https_host(bad, "potservers.net")
+        except ValueError:
+            net_bad += 1
+    check("netutil.check_https_host rejects http/other-host/file", net_bad == 3)
+    redir = netutil.SameHostRedirect("potservers.net")
+    try:
+        redir.redirect_request(urllib.request.Request("https://potservers.net/a"), None, 302, "Found", {},
+                               "https://evil.example/b")
+        redir_ok = False
+    except ValueError:
+        redir_ok = True
+    check("netutil.SameHostRedirect rejects cross-host redirects", redir_ok)
+
+    # Cancel event aborts real fetch() immediately before any network call.
+    import importlib
+    F_real = importlib.reload(F)
+    ev = threading.Event()
+    ev.set()
+    try:
+        F_real.fetch("https://potservers.net/api/v1/quests", retries=2, cancel=ev)
+        aborted = False
+    except InterruptedError:
+        aborted = True
+    check("fetch_potservers.fetch honors cancel Event before network access", aborted)
+
+    # Calibrate CountdownBanner runs and cancels cleanly.
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication
+    from tools.calibrate import CountdownBanner
+    QApplication.instance() or QApplication(sys.argv)
+    mon = {"left": 0, "top": 0, "width": 1920, "height": 1080}
+    b1 = CountdownBanner(mon, 2.0)
+    QTimer.singleShot(50, b1._cancel)
+    check("calibrate CountdownBanner returns False when cancelled", b1.run() is False and b1.cancelled)
+    b2 = CountdownBanner(mon, 0.05)
+    check("calibrate CountdownBanner returns True when countdown finishes", b2.run() is True and not b2.cancelled)
+
     shutil.rmtree(tmp, ignore_errors=True)
     print("\nALL PASSED" if failures == 0 else f"\n{failures} FAILED")
     return 1 if failures else 0

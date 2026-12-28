@@ -33,11 +33,12 @@ _COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}\Z")
 _MAP_RE = re.compile(r"^[a-z0-9_]{1,32}\Z")
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
-# Short, easy-to-read dinosaur prefixes for generated room codes (e.g. "REX-4821").
+# Short, easy-to-read dinosaur prefixes + unambiguous characters (no 0/O/1/I/L) for room codes.
 CODE_WORDS = (
     "REX", "SPINO", "SARCO", "ALLO", "CERATO", "STEGO", "PACHY", "DEINO",
     "STRUTHI", "HATZ", "THAL", "MEGA", "IGGY", "MIRA", "TITAN", "RHAMPH",
 )
+CODE_CHARS = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"
 
 PARTY_COLORS = (
     "#3fd2ff", "#ff6bd6", "#7cff6b", "#ff9f40",
@@ -61,10 +62,10 @@ class PartyMember:
 
 
 def make_room_code() -> str:
-    """Generate an easy-to-share room code like 'REX-4821'."""
+    """Generate an easy-to-share room code like 'REX-K7M4P2' (~33.7 bits of entropy)."""
     word = secrets.choice(CODE_WORDS)
-    num = secrets.randbelow(9000) + 1000
-    return f"{word}-{num}"
+    suffix = "".join(secrets.choice(CODE_CHARS) for _ in range(6))
+    return f"{word}-{suffix}"
 
 
 def normalize_code(code: str) -> str:

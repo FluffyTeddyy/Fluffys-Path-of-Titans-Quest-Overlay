@@ -148,14 +148,25 @@ def draw_marker(p: QPainter, x: float, y: float, m: Marker, r: float, default_co
         if label and not m.style:
             draw_text(p, QPointF(x + r + 3, y + 4), m.label, col)
         return
-    # Offscreen edge arrow (rotated per marker)
-    p.setPen(QPen(QColor(0, 0, 0, min(230, alpha)), 2))
-    p.setBrush(col)
+    # Offscreen edge arrow (rotated per marker). Player arrows get a white halo so they stand out
+    # from quest arrows even before reading the legend.
     ca, sa = math.cos(m.angle), math.sin(m.angle)
-    tip = QPointF(x + ca * r * 1.8, y + sa * r * 1.8)
-    left = QPointF(x - sa * r, y + ca * r)
-    right = QPointF(x + sa * r, y - ca * r)
-    p.drawPolygon(QPolygonF([tip, left, right]))
+    scale = 1.15 if m.style == "player" else 1.0
+    tip = QPointF(x + ca * r * 1.8 * scale, y + sa * r * 1.8 * scale)
+    left = QPointF(x - sa * r * scale, y + ca * r * scale)
+    right = QPointF(x + sa * r * scale, y - ca * r * scale)
+    poly = QPolygonF([tip, left, right])
+    if m.style == "player":
+        p.setPen(QPen(QColor(0, 0, 0, min(230, alpha)), 4))
+        p.setBrush(Qt.NoBrush)
+        p.drawPolygon(poly)
+        p.setPen(QPen(QColor(255, 255, 255, min(245, alpha)), 2))
+        p.setBrush(col)
+        p.drawPolygon(poly)
+    else:
+        p.setPen(QPen(QColor(0, 0, 0, min(230, alpha)), 2))
+        p.setBrush(col)
+        p.drawPolygon(poly)
 
 
 NAMED_STYLES = ("star", "smallstar", "player")  # places & party members whose name is written next to them

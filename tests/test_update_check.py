@@ -191,6 +191,54 @@ def main() -> int:
         shown_boxes.clear()
         check("download_maps permission failure suggests moving out of protected folders",
               A.download_maps() is False and bool(shown_boxes) and "Documents/Program Files" in shown_boxes[-1])
+
+        # Successful first-run download returns True (QProgressDialog.close() must not trigger canceled).
+        def ok_first_run(name, refresh, image=False, retries=4, cancel=None):
+            (C.MAPS_DIR / f"{name}.webp").write_bytes(b"fake")
+
+        FP.fetch_map = ok_first_run
+        shown_boxes.clear()
+        check("download_maps first-run success returns True without error dialog",
+              A.download_maps() is True and not shown_boxes)
+
+        # User clicking Cancel / Skip for now aborts promptly without showing an error dialog.
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QProgressDialog, QPushButton
+
+        def slow_cancelable(name, refresh, image=False, retries=4, cancel=None):
+            if cancel is not None and cancel.wait(5.0):
+                raise InterruptedError("cancelled")
+
+        FP.fetch_map = slow_cancelable
+        real_show = QProgressDialog.show
+        seen_btn_texts: list[str] = []
+
+        def auto_cancel_show(self):
+            real_show(self)
+            btn = self.findChild(QPushButton)
+            if btn is not None:
+                seen_btn_texts.append(btn.text())
+                QTimer.singleShot(50, btn.click)
+
+        QProgressDialog.show = auto_cancel_show
+        try:
+            shown_boxes.clear()
+            t0 = time.monotonic()
+            res_cancel = A.download_maps()
+            check("download_maps first-run Cancel exits quickly with False and no error box",
+                  res_cancel is False and not shown_boxes and time.monotonic() - t0 < 2.0
+                  and seen_btn_texts[-1:] == ["Cancel"],
+                  f"res={res_cancel}, dt={time.monotonic()-t0:.2f}s, btn={seen_btn_texts[-1:]}")
+
+            shown_boxes.clear()
+            t0 = time.monotonic()
+            res_skip = A.download_maps(missing=["gondwa_tlc"])
+            check("download_maps partial Skip for now exits quickly with True and no error box",
+                  res_skip is True and not shown_boxes and time.monotonic() - t0 < 2.0
+                  and seen_btn_texts[-1:] == ["Skip for now"],
+                  f"res={res_skip}, dt={time.monotonic()-t0:.2f}s, btn={seen_btn_texts[-1:]}")
+        finally:
+            QProgressDialog.show = real_show
     finally:
         FP.fetch_map = real_fetch_map
         QMessageBox.exec = real_exec

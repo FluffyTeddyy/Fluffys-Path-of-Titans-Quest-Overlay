@@ -17,9 +17,11 @@ import time
 os.environ.setdefault("QT_ENABLE_HIGHDPI_SCALING", "0")
 
 import cv2  # noqa: E402
-from PySide6.QtCore import QPoint, QRect, Qt  # noqa: E402
+from PySide6.QtCore import QEventLoop, QPoint, QRect, Qt, QTimer  # noqa: E402
 from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPixmap  # noqa: E402
-from PySide6.QtWidgets import QApplication, QMessageBox, QWidget  # noqa: E402
+from PySide6.QtWidgets import (  # noqa: E402
+    QApplication, QHBoxLayout, QLabel, QMessageBox, QPushButton, QWidget,
+)
 
 from potoverlay import appicon  # noqa: E402
 from potoverlay import config as C  # noqa: E402
@@ -151,6 +153,76 @@ class Picker(QWidget):
         p.end()
 
 
+class CountdownBanner(QWidget):
+    """Small always-on-top countdown pill shown while switching to the game before capture."""
+
+    def __init__(self, monitor: dict, seconds: float):
+        super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
+        self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.cancelled = False
+        self._end = time.monotonic() + max(0.0, float(seconds))
+        self._loop = QEventLoop(self)
+        self.setStyleSheet(
+            "QWidget { background: #1e2026; color: #f4f1ea; border: 1px solid #d9b978; border-radius: 8px; }"
+            "QLabel { border: none; font: 600 11pt 'Segoe UI'; }"
+            "QPushButton { background: #2d313c; color: #f4f1ea; border: 1px solid #555b69; "
+            "border-radius: 5px; padding: 4px 12px; font: 600 10pt 'Segoe UI'; }"
+            "QPushButton:hover { background: #3b404e; }"
+        )
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(16, 10, 12, 10)
+        lay.setSpacing(14)
+        self.lbl = QLabel()
+        self.lbl.setTextFormat(Qt.PlainText)
+        lay.addWidget(self.lbl)
+        btn = QPushButton("Cancel")
+        btn.clicked.connect(self._cancel)
+        lay.addWidget(btn)
+        self._update_text()
+        self.adjustSize()
+        x = monitor["left"] + (monitor["width"] - self.width()) // 2
+        y = monitor["top"] + 28
+        self.move(x, y)
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self._tick)
+
+    def _update_text(self) -> int:
+        rem = max(0, int(self._end - time.monotonic() + 0.999))
+        self.lbl.setText(f"Switch to Path of Titans — capturing in {rem} s")
+        return rem
+
+    def _cancel(self) -> None:
+        self.cancelled = True
+        self._timer.stop()
+        self.hide()
+        self._loop.quit()
+
+    def _tick(self) -> None:
+        if time.monotonic() >= self._end:
+            self._timer.stop()
+            self.hide()
+            self._loop.quit()
+            return
+        self._update_text()
+
+    def keyPressEvent(self, e):
+        if e.key() == Qt.Key_Escape:
+            self._cancel()
+
+    def closeEvent(self, e):
+        if self._loop.isRunning():
+            self._cancel()
+        super().closeEvent(e)
+
+    def run(self) -> bool:
+        """Show the banner until the countdown ends or Cancel/Esc is pressed. False if cancelled."""
+        self.show()
+        self._timer.start(100)
+        self._loop.exec()
+        self.close()
+        return not self.cancelled
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--image", help="use this screenshot instead of capturing the screen")
@@ -171,11 +243,17 @@ def main() -> int:
         shot = imread_any(args.image)
         if shot is None:
             print(f"Could not read {args.image}")
+            grab.close()
             return 1
     else:
-        for i in range(int(args.delay), 0, -1):
-            print(f"Switch to Path of Titans... capturing in {i}", flush=True)
-            time.sleep(1)
+        if args.delay > 0:
+            print(f"Switch to Path of Titans... capturing in {int(args.delay)} s", flush=True)
+            if not CountdownBanner(monitor, args.delay).run():
+                grab.close()
+                print("Cancelled, nothing saved")
+                return 0
+            app.processEvents()
+            time.sleep(0.12)  # let DWM remove the banner before grabbing the screen
         shot = grab.grab()
     grab.close()
 

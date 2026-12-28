@@ -25,7 +25,8 @@ from potoverlay import config as C  # noqa: E402
 from potoverlay.locator import Fix  # noqa: E402
 from potoverlay.mapview import MapView  # noqa: E402
 from potoverlay.party import (  # noqa: E402
-    PartyMember, PartyWorker, check_relay_url, make_room_code, normalize_code, post_json, room_id,
+    CODE_CHARS, CODE_WORDS, PartyMember, PartyWorker, check_relay_url, make_room_code, normalize_code, post_json,
+    room_id,
 )
 
 failures = 0
@@ -137,9 +138,14 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 def main() -> int:
     print("room codes and hashing")
     code = make_room_code()
-    check("generated code looks like WORD-1234", "-" in code and len(code) >= 7, code)
+    prefix, sep, suffix = code.partition("-")
+    check("generated code looks like WORD-XXXXXX with unambiguous chars",
+          sep == "-" and prefix in CODE_WORDS and len(suffix) == 6
+          and all(ch in CODE_CHARS for ch in suffix)
+          and not any(ch in "0O1IL" for ch in suffix), code)
     check("room_id ignores case, spaces and dashes",
           room_id(code) == room_id(code.lower().replace("-", " ")) and len(room_id(code)) == 32)
+    check("legacy 4-char codes remain valid", len(room_id("REX-1234")) == 32)
     check("too-short code rejected", room_id("ab") == "")
     check("normalize_code cleans input", normalize_code(" rex-4821! ") == "REX-4821")
 
@@ -341,11 +347,27 @@ def main() -> int:
         PartyMember("1", "Near", "gondwa_tlc", 200.0, 200.0, "#3fd2ff"),    # maps to (100, 100) inside
         PartyMember("2", "Far", "gondwa_tlc", 2000.0, 200.0, "#ff6bd6"),    # maps to (1000, 100) outside -> arrow
         PartyMember("3", "OtherMap", "riparia", 200.0, 200.0, "#7cff6b"),   # different map -> skipped
+        PartyMember("4", "NoPos", "gondwa_tlc", None, None, "#ff9f40"),     # no position yet -> skipped
     ])
     mm = tr._party_minimap_markers(loc, fix, "gondwa_tlc", 200, 200, "circle", 6.0)
     check("only same-map friends on minimap", [m.label for m in mm] == ["Near", "Far"], str([m.label for m in mm]))
     check("near friend is inside, far friend is offscreen arrow",
           mm[0].inside and not mm[1].inside and abs(mm[1].angle) < 0.05)
+
+    legend = tr._legend({"Bones": "#eee"}, "gondwa_tlc")
+    party_legend = [it for it in legend if len(it) == 3 and it[2] == "player"]
+    check("same-map friends with positions appear in legend",
+          party_legend == [("Far", "#ff6bd6", "player"), ("Near", "#3fd2ff", "player")], str(party_legend))
+
+    # Smoke-test drawing an offscreen player arrow (white-outlined arrow path).
+    from PySide6.QtGui import QImage, QPainter
+    from potoverlay.overlay import draw_marker
+    img = QImage(100, 100, QImage.Format_ARGB32_Premultiplied)
+    img.fill(0)
+    p = QPainter(img)
+    draw_marker(p, 50.0, 50.0, mm[1], 7.0, "#ffffff", False)
+    p.end()
+    check("offscreen player arrow paints cleanly", not img.isNull() and any(img.bits()))
 
     view = MapView(fix, np.array([[0, 0], [800, 0], [800, 600], [0, 600]], np.float64), (50.0, 50.0, 800.0, 600.0))
     vm = tr._party_view_markers(view, loc, "gondwa_tlc", 1920, 1200)

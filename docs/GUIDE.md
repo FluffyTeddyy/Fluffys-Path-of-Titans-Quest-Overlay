@@ -168,6 +168,7 @@ potoverlay/          the app
   markers.py         dot/ring/arrow placement
   overlay.py         the transparent window
   party.py           Party position sharing client (syncs with the relay)
+  netutil.py         HTTPS host and redirect guards shared by update checks and tools
   appinfo.py         the overlay's settings for the shared updater (appkit)
 relay/               Cloudflare Worker + Durable Object party relay
 appkit/              updates, exe build and releases, shared with other apps (a copy: see appkit/SOURCE.txt)
