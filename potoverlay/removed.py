@@ -31,7 +31,7 @@ def drop_removed(map_name: str, data: dict) -> dict:
     for m in data.get("markers", []):
         gone = _listed().get(map_name, {}).get(m["id"])
         pts, world = m.get("points") or [], m.get("world_points") or []
-        if not gone or len(pts) != len(world):
+        if not gone or not pts or len(pts) != len(world):
             continue
         g = np.asarray(gone, np.float64)[:, :2]
         w = np.asarray(world, np.float64)[:, :2]

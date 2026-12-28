@@ -47,7 +47,8 @@ print("done", flush=True)
 """
 
 
-def run(app_cls, qapp, outcome: str, trigger: str = "menu", auto: bool = True) -> tuple:
+def run(app_cls, qapp, outcome: str, trigger: str = "menu", auto: bool = True,
+        bad_cmd: bool = False) -> tuple:
     tmp = Path(tempfile.mkdtemp(prefix="potoverlay_flow_"))
     (tmp / "quests").mkdir()
     shutil.copy(C.ROOT / "data" / "quests" / "riparia.json", tmp / "quests" / "riparia.json")
@@ -56,40 +57,48 @@ def run(app_cls, qapp, outcome: str, trigger: str = "menu", auto: bool = True) -
     C.QUESTS_DIR = tmp / "quests"
 
     app = app_cls(qapp)
-    app.open_panel()  # progress shows on its Home page
-    notes: list[tuple[str, str]] = []
-    app._notify = lambda title, text, is_update=False: notes.append((title, text))
     real_command = C.module_command  # the update runs the fake updater instead of the real one
-    C.module_command = lambda *a: (sys.executable, [str(fake), str(tmp / "quests" / "riparia.json"), outcome])
-    app.cfg["auto_update_data"] = auto
-    tracker_before = app.tracker
-    if trigger == "menu":
-        app.run_data_update()
-    else:  # what the launch check does when Potservers has newer data
-        app.on_data_update("2026-11-12T23:08:25Z", "2026-10-20T14:11:46Z")
-    menu_texts, tracker_alive = set(), True
-    end = time.time() + 20
-    while time.time() < end:
-        qapp.processEvents()
-        if app._update_proc is None:
-            break  # finished (and possibly reloaded) during that processEvents
-        menu_texts.add((app.act_update.text() if app.act_update else "") + " | " + app.panel.data_text.text())
-        tracker_alive &= tracker_before.isRunning()
-        time.sleep(0.05)
-    for _ in range(20):
-        qapp.processEvents()
-        time.sleep(0.02)
-    app.panel.sync_live()
-    final = f"{app.panel.data_btn.text()} ({'enabled' if app.panel.data_btn.isEnabled() else 'disabled'})"
-    result = (notes, menu_texts, tracker_alive, final, app.tracker is not tracker_before)
-    C.module_command = real_command
-    app.shutdown()
-    return result
+    try:
+        app.open_panel()  # progress shows on its Home page
+        notes: list[tuple[str, str]] = []
+        app._notify = lambda title, text, is_update=False: notes.append((title, text))
+        if bad_cmd:
+            C.module_command = lambda *a: (str(tmp / "nonexistent_updater_binary.exe"), [])
+        else:
+            C.module_command = lambda *a: (sys.executable, [str(fake), str(tmp / "quests" / "riparia.json"), outcome])
+        app.cfg["auto_update_data"] = auto
+        tracker_before = app.tracker
+        if trigger == "menu":
+            app.run_data_update()
+        else:  # what the launch check does when Potservers has newer data
+            app.on_data_update("2026-11-12T23:08:25Z", "2026-10-20T14:11:46Z")
+        menu_texts, tracker_alive = set(), True
+        end = time.time() + 20
+        while time.time() < end:
+            qapp.processEvents()
+            if app._update_proc is None:
+                break  # finished (and possibly reloaded) during that processEvents
+            menu_texts.add((app.act_update.text() if app.act_update else "") + " | " + app.panel.data_text.text())
+            tracker_alive &= tracker_before.isRunning()
+            time.sleep(0.05)
+        for _ in range(20):
+            qapp.processEvents()
+            time.sleep(0.02)
+        app.panel.sync_live()
+        final = f"{app.panel.data_btn.text()} ({'enabled' if app.panel.data_btn.isEnabled() else 'disabled'})"
+        return (notes, menu_texts, tracker_alive, final, app.tracker is not tracker_before)
+    finally:
+        C.module_command = real_command
+        if app._update_proc is not None:
+            app._update_proc.kill()
+            app._update_proc.waitForFinished(2000)
+        app.shutdown()
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def main() -> int:
     tmp = Path(tempfile.mkdtemp(prefix="potoverlay_flowcfg_"))
-    cfg = json.loads(C.CONFIG_PATH.read_text(encoding="utf-8"))
+    cfg = C.load_config()
     cfg.update(toggle_hotkey="", refresh_hotkey="", check_for_data_updates=False)
     (tmp / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
     C.CONFIG_PATH = tmp / "config.json"
@@ -97,39 +106,48 @@ def main() -> int:
     qapp.setQuitOnLastWindowClosed(False)
     from potoverlay.app import App
 
-    print("update succeeds")
-    notes, menus, alive, final_menu, reloaded = run(App, qapp, "ok")
-    titles = [t for t, _ in notes]
-    check("says it runs in the background and you can keep playing",
-          any("background" in t.lower() and "keep playing" in x.lower() for t, x in notes), str(titles))
-    check("progress shown in the tray menu and the panel", any("5/10 quests" in m and "keep playing" in m.lower()
-                                                               and m.count("5/10") == 2 for m in menus),
-          str(sorted(menus)))
-    check("overlay kept working during the update", alive)
-    check("reloaded by itself when done", reloaded)
-    done = [x for t, x in notes if t == "Quest data updated"]
-    check("finish message says what changed", bool(done) and "1 new" in done[0], str(done))
-    check("panel back to normal afterwards", final_menu == "Update now (enabled)", final_menu)
+    try:
+        print("update succeeds")
+        notes, menus, alive, final_menu, reloaded = run(App, qapp, "ok")
+        titles = [t for t, _ in notes]
+        check("says it runs in the background and you can keep playing",
+              any("background" in t.lower() and "keep playing" in x.lower() for t, x in notes), str(titles))
+        check("progress shown in the tray menu and the panel", any("5/10 quests" in m and "keep playing" in m.lower()
+                                                                   and m.count("5/10") == 2 for m in menus),
+              str(sorted(menus)))
+        check("overlay kept working during the update", alive)
+        check("reloaded by itself when done", reloaded)
+        done = [x for t, x in notes if t == "Quest data updated"]
+        check("finish message says what changed", bool(done) and "1 new" in done[0], str(done))
+        check("panel back to normal afterwards", final_menu == "Update now (enabled)", final_menu)
 
-    print("launch finds newer data -> updates by itself")
-    notes, menus, alive, final_menu, reloaded = run(App, qapp, "ok", trigger="launch")
-    first = notes[0] if notes else ("", "")
-    check("starts on its own and says so", first[0] == "Updating quest data in the background"
-          and "downloading now" in first[1] and "keep playing" in first[1].lower(), first[1][:120])
-    check("overlay kept working, then switched by itself", alive and reloaded)
+        print("launch finds newer data -> updates by itself")
+        notes, menus, alive, final_menu, reloaded = run(App, qapp, "ok", trigger="launch")
+        first = notes[0] if notes else ("", "")
+        check("starts on its own and says so", first[0] == "Updating quest data in the background"
+              and "downloading now" in first[1] and "keep playing" in first[1].lower(), first[1][:120])
+        check("overlay kept working, then switched by itself", alive and reloaded)
 
-    print("launch finds newer data, auto-update turned off -> only a notification")
-    notes, menus, alive, final_menu, reloaded = run(App, qapp, "ok", trigger="launch", auto=False)
-    check("offers it instead of starting", [t for t, _ in notes] == ["New quest data available"]
-          and not reloaded, str([t for t, _ in notes]))
+        print("launch finds newer data, auto-update turned off -> only a notification")
+        notes, menus, alive, final_menu, reloaded = run(App, qapp, "ok", trigger="launch", auto=False)
+        check("offers it instead of starting", [t for t, _ in notes] == ["New quest data available"]
+              and not reloaded, str([t for t, _ in notes]))
 
-    print("update fails")
-    notes, menus, alive, final_menu, reloaded = run(App, qapp, "fail")
-    stopped = [x for t, x in notes if t == "Quest data update stopped"]
-    check("failure explained, nothing broken", bool(stopped) and "still uses the current" in stopped[0]
-          and "giving up" in stopped[0], str(stopped)[:160])
-    check("no reload after a failed update", not reloaded)
-    check("can try again from the panel", final_menu == "Update now (enabled)", final_menu)
+        print("update fails")
+        notes, menus, alive, final_menu, reloaded = run(App, qapp, "fail")
+        stopped = [x for t, x in notes if t == "Quest data update stopped"]
+        check("failure explained, nothing broken", bool(stopped) and "still uses the current" in stopped[0]
+              and "giving up" in stopped[0], str(stopped)[:160])
+        check("no reload after a failed update", not reloaded)
+        check("can try again from the panel", final_menu == "Update now (enabled)", final_menu)
+
+        print("update fails to start (missing binary)")
+        notes, menus, alive, final_menu, reloaded = run(App, qapp, "fail", bad_cmd=True)
+        check("FailedToStart clears busy state and re-enables button",
+              any(t == "Quest data update stopped" for t, _ in notes) and final_menu == "Update now (enabled)"
+              and not reloaded, final_menu)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
     print("\nALL PASSED" if failures == 0 else f"\n{failures} FAILED")
     return 1 if failures else 0
 

@@ -186,6 +186,19 @@ def main() -> int:
     lbl = panel_label("<img src=file://198.51.100.1/share>")
     check("panel labels use Qt.PlainText (no HTML/UNC rich-text injection)", lbl.textFormat() == Qt.PlainText)
 
+    # Regression: stale signals from a previously stopped PartyWorker must not overwrite party state.
+    from potoverlay.app import App
+    dummy_app = App.__new__(App)
+    dummy_app.party = None
+    dummy_app.party_members = []
+    dummy_app.party_status = "Not in a party"
+    dummy_app.tracker = None
+    dummy_app.panel = None
+    dummy_app._on_party_status(wa, "Connected (2 in room): Ghost")
+    dummy_app._on_party_members(wa, [PartyMember("g", "Ghost", "riparia", 1.0, 2.0, "#3fd2ff")])
+    check("stale PartyWorker signals ignored after leave",
+          dummy_app.party_status == "Not in a party" and dummy_app.party_members == [])
+
     print("party markers on minimap and big map")
     from potoverlay.app import TrackerWorker
     from potoverlay.quests import QuestDB

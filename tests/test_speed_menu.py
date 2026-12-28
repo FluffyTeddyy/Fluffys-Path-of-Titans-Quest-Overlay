@@ -36,9 +36,8 @@ def speed_items(app) -> list[tuple[str, bool]]:
 
 def main() -> int:
     tmp = Path(tempfile.mkdtemp(prefix="potoverlay_speed_"))
-    shutil.copy(C.CONFIG_PATH, tmp / "config.json")
+    cfg = C.load_config()
     C.CONFIG_PATH = tmp / "config.json"
-    cfg = json.loads(C.CONFIG_PATH.read_text(encoding="utf-8"))
     cfg.update(toggle_hotkey="", refresh_hotkey="", check_for_data_updates=False, tracking_fps=10,
                map_screen_fps=12, map_fade_on_move=True, map_fade_speed="normal")
     C.CONFIG_PATH.write_text(json.dumps(cfg), encoding="utf-8")
@@ -95,6 +94,7 @@ def main() -> int:
         check("markers stay visible on move when fade is off", app.map_overlay._map_opacity == 1.0)
     finally:
         app.shutdown()
+        shutil.rmtree(tmp, ignore_errors=True)
     print("\nALL PASSED" if failures == 0 else f"\n{failures} FAILED")
     return 1 if failures else 0
 

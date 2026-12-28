@@ -47,9 +47,8 @@ def close_and_wait(app) -> bool:
 def main() -> int:
     check("off by default", C.DEFAULTS.get("quit_to_tray") is False)
     tmp = Path(tempfile.mkdtemp(prefix="potoverlay_quit_tray_"))
-    shutil.copy(C.CONFIG_PATH, tmp / "config.json")
+    cfg = C.load_config()
     C.CONFIG_PATH = tmp / "config.json"
-    cfg = json.loads(C.CONFIG_PATH.read_text(encoding="utf-8"))
     cfg.pop("quit_to_tray", None)
     # No panel opening by itself 0.3 s after start: it would reopen the panel this test just closed.
     cfg.update(toggle_hotkey="", refresh_hotkey="", check_for_data_updates=False, open_panel_at_start=False,
@@ -80,6 +79,7 @@ def main() -> int:
         check("off: closing the panel quits the overlay", quit_)
     finally:
         app.shutdown()
+        shutil.rmtree(tmp, ignore_errors=True)
     print("\nALL PASSED" if failures == 0 else f"\n{failures} FAILED")
     return 1 if failures else 0
 

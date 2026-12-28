@@ -12,6 +12,8 @@ from PySide6.QtCore import QObject, Signal
 
 log = logging.getLogger(__name__)
 user32 = ctypes.WinDLL("user32", use_last_error=True)
+_k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+_k32.GetCurrentThreadId.restype = wintypes.DWORD
 
 WDA_EXCLUDEFROMCAPTURE = 0x11
 WM_HOTKEY = 0x0312
@@ -22,6 +24,8 @@ user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
 user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
 user32.SetWindowDisplayAffinity.argtypes = [wintypes.HWND, wintypes.DWORD]
 user32.RegisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.UINT, wintypes.UINT]
+user32.UnregisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int]
+user32.PeekMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT, wintypes.UINT]
 user32.GetMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT]
 user32.PostThreadMessageW.argtypes = [wintypes.DWORD, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
 
@@ -191,6 +195,8 @@ class GlobalHotkey(QObject):
         super().__init__()
         self.spec = spec
         self.mods, self.vk = parse_hotkey(spec)
+        self._lock = threading.Lock()
+        self._stopped = False
         self._tid = 0
         self.registered = threading.Event()  # set once Windows accepted the hotkey
         self.failed = threading.Event()      # set if it's taken by another app
@@ -198,17 +204,30 @@ class GlobalHotkey(QObject):
         self._thread.start()
 
     def _run(self) -> None:
-        self._tid = ctypes.windll.kernel32.GetCurrentThreadId()
+        msg = wintypes.MSG()
+        # Force creation of this thread's Win32 message queue before exposing _tid to stop().
+        user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 0)
+        with self._lock:
+            if self._stopped:
+                return
+            self._tid = _k32.GetCurrentThreadId()
         if not user32.RegisterHotKey(None, 1, self.mods | MOD_NOREPEAT, self.vk):
             log.warning("Could not register hotkey %s (already used by another app?)", self.spec)
             self.failed.set()
             return
         self.registered.set()
-        msg = wintypes.MSG()
-        while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
-            if msg.message == WM_HOTKEY:
-                self.triggered.emit()
+        try:
+            while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+                if msg.message == WM_HOTKEY:
+                    self.triggered.emit()
+        finally:
+            user32.UnregisterHotKey(None, 1)
 
     def stop(self) -> None:
-        if self._tid:
-            user32.PostThreadMessageW(self._tid, 0x0012, 0, 0)  # WM_QUIT
+        with self._lock:
+            self._stopped = True
+            tid = self._tid
+        if tid:
+            user32.PostThreadMessageW(tid, 0x0012, 0, 0)  # WM_QUIT
+        if self._thread is not threading.current_thread():
+            self._thread.join(timeout=1.0)

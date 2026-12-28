@@ -28,9 +28,8 @@ HEADERS = {"User-Agent": "pot-quest-overlay/0.1 (personal minimap overlay)"}
 ICONS = C.CACHE_DIR / "item_icons"
 OUT = C.DATA_DIR / "item_colors.json"
 MAX_ICON_BYTES = 10 * 1024 * 1024
-# Main colour of each item's own icon in the game (the picture in the "Pickup" prompt), measured
-# from the game's UI textures (UI/UIElements/Item_Icons/T_Item_*_UI). These win over the
-# Potservers pictures, which are fan-drawn and sometimes a different colour.
+# Main colour of each item's own icon in the game (the picture in the "Pickup" prompt). These win
+# over the Potservers pictures, which are fan-drawn and sometimes a different colour.
 GAME_ICONS = {
     "acorn": "#d98845",
     "algae": "#b4d95b",

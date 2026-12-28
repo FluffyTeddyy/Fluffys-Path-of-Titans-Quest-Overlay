@@ -107,6 +107,8 @@ def main() -> int:
     tr = A.TrackerWorker(cfg, db)
     tr.set_active(groups)
     log = []  # (t, kind, state)
+    global T0
+    T0 = time.perf_counter()
     tr.state_ready.connect(lambda s: log.append((time.perf_counter() - T0, "minimap", s)))
     tr.view_ready.connect(lambda s: log.append((time.perf_counter() - T0, "view", s)))
     switches = []

@@ -10,7 +10,10 @@ echo  Easier: the overlay's tray menu has "Update quest data",
 echo  which does this in the background and switches by itself.
 echo ============================================================
 echo.
-if not exist ".venv\Scripts\python.exe" call setup.bat --quiet
+if not exist ".venv\Scripts\python.exe" (
+    call setup.bat --quiet
+    if errorlevel 1 exit /b 1
+)
 ".venv\Scripts\python.exe" -m tools.fetch_potservers --refresh
 if errorlevel 1 (
     echo.

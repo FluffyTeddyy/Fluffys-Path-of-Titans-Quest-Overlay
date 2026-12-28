@@ -82,16 +82,18 @@ def test_no_needless_repaints() -> None:
     for _ in range(12):  # one second of updates, map still (tracking jitters by a fraction of a pixel)
         ov.set_state(state(jitter=0.2))
     check("still map: no repaints", len(updates) - n0 <= 2, f"{len(updates) - n0} of 12")
+    n1 = len(updates)
     ov.set_state(state(shift=15))
-    check("panned map: repaints", len(updates) - n0 >= 1)
+    check("panned map: repaints", len(updates) > n1)
 
 
 def test_toggle() -> None:
     print("control panel: food and fish buffs")
+    import shutil
     from PySide6.QtWidgets import QApplication
 
     tmp = Path(tempfile.mkdtemp(prefix="potoverlay_layers_"))
-    cfg = json.loads(C.CONFIG_PATH.read_text(encoding="utf-8"))
+    cfg = C.load_config()
     cfg.update(toggle_hotkey="", refresh_hotkey="", check_for_data_updates=False, layers=[], fish_buffs=[],
                fresh_water=False, points_of_interest=False, lookouts=False, active_map="riparia")
     (tmp / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
@@ -204,6 +206,7 @@ def test_toggle() -> None:
         check("tray menu is just the essentials", len(tray) <= 6 and tray[0] == "Open control panel", str(tray))
     finally:
         app.shutdown()
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def test_fish_buff_file() -> None:
@@ -230,7 +233,7 @@ def test_hud_objectives_and_hoard() -> None:
     (chanterelles done), and the Hoard: Scavenger event above it, read as noisily as it was."""
     print("only the HUD's objectives get markers; Hoard event")
     from potoverlay.app import TrackerWorker, pick_labeled
-    from potoverlay.quests import HOARD_KEY, ActiveQuestTracker, QuestDB
+    from potoverlay.quests import HOARD_KEY, ActiveQuestTracker, QuestDB, is_hoard_key
 
     db = QuestDB.load(C.quest_file("riparia"), "riparia")
     reads = [
@@ -285,7 +288,7 @@ def test_hud_objectives_and_hoard() -> None:
     lay = w._shown_layers()
     check("Hoard: Scavenger: every item of its list is shown", len(lay) == 1 and len(lay[0].points) > 1000
           and lay[0].kind.label == "Hoard: Scavenger items", str([(l.kind.label, len(l.points)) for l in lay]))
-    w.set_active([it for it in t.labeled_objectives if it[2] != HOARD_KEY])
+    w.set_active([it for it in t.labeled_objectives if not is_hoard_key(it[2])])
     check("Hoard over: its items go", w._shown_layers() == [])
 
     # Other Hoard events (real reads): their own items, not the Scavenger list.
@@ -325,8 +328,15 @@ def test_hud_objectives_and_hoard() -> None:
     check("a Hoard type we don't know: its items are read off the HUD",
           len(lay) == 1 and lay[0].kind.label == "Hoard: Lumberjack items", str([l.kind.label for l in lay]))
     check("'Scavenge from the Dead' is a normal quest, not the Hoard",
-          not any(it[2] == HOARD_KEY for it in _tracked(db, ["Quests", "Scavenge from the Dead",
+          not any(is_hoard_key(it[2]) for it in _tracked(db, ["Quests", "Scavenge from the Dead",
                                                               "- Collect 10 Bones 0/10"])))
+    # Switching servers to another Hoard type + F9 must switch cleanly, not stay locked on the old one.
+    hs = ActiveQuestTracker(db)
+    for _ in range(10):
+        hs.update(["Quests", "Hoard: Gemstones", "Collect as much as you can", "Amber, Pearl"])
+    hs.refresh([["Quests", "Hoard: Beachcomber", "Collect as much as you can", "Starfish, Coral"]] * 3)
+    hlabs = [lab for _, lab, k in hs.labeled_objectives if is_hoard_key(k)]
+    check("F9 switches cleanly to a new Hoard type", hlabs == ["Hoard: Beachcomber"], str(hlabs))
 
 
 def test_fresh_water() -> None:

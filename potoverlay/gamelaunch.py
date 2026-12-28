@@ -96,9 +96,13 @@ def start_launcher() -> bool:
         log.info("Alderon Games Launcher not found; start Path of Titans yourself")
         return False
     # Its own log (Electron, libtorrent, update checks...) goes nowhere instead of into our window.
-    subprocess.Popen([str(exe)], cwd=str(exe.parent), close_fds=True,
-                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                     creationflags=getattr(subprocess, "DETACHED_PROCESS", 0))
+    try:
+        subprocess.Popen([str(exe)], cwd=str(exe.parent), close_fds=True,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         creationflags=getattr(subprocess, "DETACHED_PROCESS", 0))
+    except OSError as e:
+        log.warning("Could not start Alderon Games Launcher (%s): %s", exe, e)
+        return False
     return True
 
 
@@ -111,23 +115,32 @@ class _PROCESSENTRY32W(ctypes.Structure):
                 ("szExeFile", ctypes.c_wchar * 260)]
 
 
+_k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+_k32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+_k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+_k32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)]
+_k32.Process32FirstW.restype = wintypes.BOOL
+_k32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)]
+_k32.Process32NextW.restype = wintypes.BOOL
+_k32.CloseHandle.argtypes = [wintypes.HANDLE]
+_k32.CloseHandle.restype = wintypes.BOOL
+
+
 def game_running() -> bool:
-    k32 = ctypes.windll.kernel32
-    k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
-    snap = k32.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
+    snap = _k32.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
     if snap in (None, wintypes.HANDLE(-1).value):
         return False
     try:
         e = _PROCESSENTRY32W()
         e.dwSize = ctypes.sizeof(e)
-        ok = k32.Process32FirstW(snap, ctypes.byref(e))
+        ok = _k32.Process32FirstW(snap, ctypes.byref(e))
         while ok:
             if e.szExeFile.lower() in GAME_PROCESSES:
                 return True
-            ok = k32.Process32NextW(snap, ctypes.byref(e))
+            ok = _k32.Process32NextW(snap, ctypes.byref(e))
         return False
     finally:
-        k32.CloseHandle(snap)
+        _k32.CloseHandle(snap)
 
 
 # ---------- the desktop shortcut ----------

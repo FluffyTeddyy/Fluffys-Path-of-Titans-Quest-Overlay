@@ -38,8 +38,18 @@ def main() -> int:
                     help="always-on layers to draw, e.g. fish_spawn,krill (default: as in config.json)")
     args = ap.parse_args()
     cfg = C.load_config()
-    map_name = args.map or cfg["active_map"]
+    map_name = args.map or cfg["active_map"] or (C.list_maps() or [""])[0]
+    if not map_name:
+        print("no map image found in data/maps")
+        return 1
+    map_path = C.map_image_path(map_name)
+    if map_path is None:
+        print(f"map image not found for {map_name!r}")
+        return 1
     shot = imread_any(args.screenshot)
+    if shot is None:
+        print(f"could not read screenshot: {args.screenshot}")
+        return 1
     C.apply_layout(cfg, shot.shape[1], shot.shape[0])
     mm, qp = cfg["minimap"], cfg["quest_panel"]
     w, h = mm["w"], mm["h"]
@@ -50,7 +60,7 @@ def main() -> int:
     db = QuestDB.load(C.quest_file(map_name), map_name)
     groups = ActiveQuestTracker(db, cfg["quest_match_threshold"]).detect_groups(lines)
 
-    loc = MapLocator(C.map_image_path(map_name), cfg["map_work_max_dim"], C.CACHE_DIR, cfg["min_inliers"])
+    loc = MapLocator(map_path, cfg["map_work_max_dim"], C.CACHE_DIR, cfg["min_inliers"])
     mask = build_minimap_mask(w, h, mm.get("shape", "circle"), cfg["center_mask"], cfg["edge_mask"])
     fix = loc.locate(shot[mm["y"]:mm["y"] + h, mm["x"]:mm["x"] + w], mask, cfg["minimap_upscale"])
     if fix is None:
@@ -85,12 +95,15 @@ def main() -> int:
     x0, y0 = mm["x"] - ov.ox, mm["y"] - ov.oy
     out = shot.copy()
     H, W = rgba.shape[:2]
-    y1, x1 = min(out.shape[0], y0 + H), min(out.shape[1], x0 + W)
-    region = out[y0:y1, x0:x1].astype(np.float32)
-    src = rgba[: y1 - y0, : x1 - x0]
-    a = src[:, :, 3:4] / 255.0
-    region = region * (1 - a) + src[:, :, [2, 1, 0]] * a
-    out[y0:y1, x0:x1] = region.astype(np.uint8)
+    dy0, dx0 = max(0, y0), max(0, x0)
+    dy1, dx1 = min(out.shape[0], y0 + H), min(out.shape[1], x0 + W)
+    if dy1 > dy0 and dx1 > dx0:
+        sy0, sx0 = dy0 - y0, dx0 - x0
+        region = out[dy0:dy1, dx0:dx1].astype(np.float32)
+        src = rgba[sy0:sy0 + (dy1 - dy0), sx0:sx0 + (dx1 - dx0)]
+        a = src[:, :, 3:4] / 255.0
+        region = region * (1 - a) + src[:, :, [2, 1, 0]] * a
+        out[dy0:dy1, dx0:dx1] = region.astype(np.uint8)
     cv2.imencode(".png", out)[1].tofile(str(args.out))
     print(f"wrote {args.out}")
     return 0

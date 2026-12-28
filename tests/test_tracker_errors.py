@@ -21,7 +21,7 @@ import potoverlay.app as A  # noqa: E402
 from potoverlay import config as C  # noqa: E402
 from potoverlay.quests import QuestDB  # noqa: E402
 
-T0 = time.perf_counter()
+T0: float | None = None
 FAIL_FOR_S = 1.0
 
 
@@ -33,6 +33,9 @@ class FailingGrabber:
         return [self.grab(r) for r in regions]
 
     def grab(self, region=None):
+        global T0
+        if T0 is None:
+            T0 = time.perf_counter()
         if time.perf_counter() - T0 < FAIL_FOR_S:
             raise RuntimeError("simulated capture failure")
         w, h = (1920, 1200) if region is None else (int(region["w"]), int(region["h"]))
@@ -53,15 +56,15 @@ def main() -> int:
     app = QCoreApplication(sys.argv)
     tr = A.TrackerWorker(cfg, db)
     log = []  # (t, kind, state)
-    tr.state_ready.connect(lambda s: log.append((time.perf_counter() - T0, "minimap", s)))
-    tr.view_ready.connect(lambda s: log.append((time.perf_counter() - T0, "view", s)))
+    tr.state_ready.connect(lambda s: log.append((0.0 if T0 is None else time.perf_counter() - T0, "minimap", s)))
+    tr.view_ready.connect(lambda s: log.append((0.0 if T0 is None else time.perf_counter() - T0, "view", s)))
 
     def toggle_water():  # after the errors: switching fresh water on must still reach the tracker
         cfg["fresh_water"] = True
         tr.reload_layers()
 
-    QTimer.singleShot(int((FAIL_FOR_S + 0.5) * 1000), toggle_water)
-    QTimer.singleShot(int((FAIL_FOR_S + 2.5) * 1000), app.quit)
+    QTimer.singleShot(int((FAIL_FOR_S + 0.8) * 1000), toggle_water)
+    QTimer.singleShot(int((FAIL_FOR_S + 2.8) * 1000), app.quit)
     tr.start()
     app.exec()
     alive = tr.isRunning()

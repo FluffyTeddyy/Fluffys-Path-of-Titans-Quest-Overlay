@@ -224,6 +224,8 @@ class PartyWorker(QThread):
                         color=mcol,
                         seen_mono=now_m - age_s,
                     ))
+                if self._stop.is_set():
+                    break
                 self.members_changed.emit(others)
                 total = len(others) + 1
                 if others:
@@ -233,6 +235,8 @@ class PartyWorker(QThread):
                 else:
                     self.status_changed.emit(f"Room {self.code} ready — waiting for friends to join")
             except (urllib.error.URLError, TimeoutError, ValueError, TypeError, OSError) as e:
+                if self._stop.is_set():
+                    break
                 errors += 1
                 if errors == 1:
                     log.warning("Party sync failed: %s", e)

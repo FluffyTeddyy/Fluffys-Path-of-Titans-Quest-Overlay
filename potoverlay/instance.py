@@ -32,6 +32,8 @@ k32.OpenEventW.restype = wintypes.HANDLE
 k32.SetEvent.argtypes = [wintypes.HANDLE]
 k32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
 k32.WaitForSingleObject.restype = wintypes.DWORD
+k32.ReleaseMutex.argtypes = [wintypes.HANDLE]
+k32.ReleaseMutex.restype = wintypes.BOOL
 k32.CloseHandle.argtypes = [wintypes.HANDLE]
 
 
@@ -46,6 +48,8 @@ class Guard:
         return bool(self._event) and k32.WaitForSingleObject(self._event, 0) == WAIT_OBJECT_0
 
     def release(self) -> None:
+        if self._mutex:
+            k32.ReleaseMutex(self._mutex)
         for h in (self._event, self._mutex):
             if h:
                 k32.CloseHandle(h)

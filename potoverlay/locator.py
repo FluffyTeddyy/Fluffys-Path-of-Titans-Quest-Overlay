@@ -24,7 +24,10 @@ QUERY_FEATURES = 500
 
 def imread_any(path: Path | str) -> np.ndarray | None:
     """cv2.imread that also works with non-ASCII paths."""
-    data = np.fromfile(str(path), dtype=np.uint8)
+    try:
+        data = np.fromfile(str(path), dtype=np.uint8)
+    except OSError:
+        return None
     if data.size == 0:
         return None
     return cv2.imdecode(data, cv2.IMREAD_COLOR)

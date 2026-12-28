@@ -3,9 +3,13 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
 import re
+import shutil
 import sys
 from pathlib import Path  # noqa: F401 (used by GAME_SETTINGS too)
+
+log = logging.getLogger(__name__)
 
 # The exe edition (PoTQuestOverlay.exe, built by tools/build_exe.py) keeps config.json, VERSION and
 # data/ next to the exe, never inside its _internal folder; the Python edition in the project folder.
@@ -334,16 +338,26 @@ def _merge(base: dict, override: dict) -> dict:
 
 def load_config() -> dict:
     if CONFIG_PATH.exists():
-        with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-            user = json.load(f)
-        return _merge(DEFAULTS, user)
+        try:
+            with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+                user = json.load(f)
+            if not isinstance(user, dict):
+                raise ValueError("config.json root must be a JSON object")
+            return _merge(DEFAULTS, user)
+        except (OSError, ValueError) as e:
+            log.warning("Could not read %s (%s); using defaults", CONFIG_PATH.name, e)
+            try:
+                shutil.copy2(CONFIG_PATH, CONFIG_PATH.with_suffix(".json.bak"))
+            except OSError:
+                pass
     return copy.deepcopy(DEFAULTS)
 
 
 def save_config(cfg: dict) -> None:
-    with open(CONFIG_PATH, "w", encoding="utf-8") as f:
-        json.dump(cfg, f, indent=2)
-        f.write("\n")
+    text = json.dumps(cfg, indent=2) + "\n"
+    tmp = CONFIG_PATH.with_suffix(".json.tmp")
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(CONFIG_PATH)
 
 
 def region_ok(region: dict | None) -> bool:
@@ -353,7 +367,10 @@ def region_ok(region: dict | None) -> bool:
 def list_maps() -> list[str]:
     if not MAPS_DIR.exists():
         return []
-    return sorted(p.stem for p in MAPS_DIR.iterdir() if p.suffix.lower() in MAP_EXTENSIONS)
+    return sorted({
+        p.stem for p in MAPS_DIR.iterdir()
+        if p.is_file() and p.suffix.lower() in MAP_EXTENSIONS and is_safe_map_name(p.stem)
+    })
 
 
 USE_GAME_MAPS = True  # tests with screenshots from before a patch set this to False

@@ -167,6 +167,7 @@ class _DXGIGrabber:
         self.last_fresh = False
         self.disabled = _dxgi is None or _d3d11 is None
         self._retry_after = 0.0
+        self._access_denied_n = 0
 
     def _init(self) -> bool:
         if self.disabled:
@@ -235,12 +236,16 @@ class _DXGIGrabber:
         if hr_d != 0:
             for p in (output1, output, context, device, adapter):
                 _com_release(p)
-            # E_ACCESSDENIED (sandbox/RDP/secure desktop): disable permanently; else retry later.
-            if (hr_d & 0xFFFFFFFF) == 0x80070005:
+            hr_u = hr_d & 0xFFFFFFFF
+            if hr_u == 0x887A0004:  # DXGI_ERROR_UNSUPPORTED: permanently unavailable on this display
                 self.disabled = True
+            elif hr_u == 0x80070005:  # E_ACCESSDENIED: transient on lock screen / UAC / secure desktop
+                self._access_denied_n += 1
+                self._retry_after = now + min(15.0, 2.0 * self._access_denied_n)
             else:
                 self._retry_after = now + 2.0
             return False
+        self._access_denied_n = 0
 
         create_tex = _com_fn(device, 5, ctypes.c_long, ctypes.POINTER(_D3D11_TEXTURE2D_DESC),
                              ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))
@@ -282,21 +287,23 @@ class _DXGIGrabber:
             return None
         if self._dupl is None and not self._init():
             return None
-        deadline = time.perf_counter() + (wait_ms / 1000.0 if wait_ms > 0 else 0.0)
+        deadline = time.perf_counter() + (0.05 if not self._has_frame else (wait_ms / 1000.0 if wait_ms > 0 else 0.0))
         got_present = False
         while True:
-            rem_ms = 50 if not self._has_frame else max(0, int((deadline - time.perf_counter()) * 1000))
+            rem_ms = max(0, int((deadline - time.perf_counter()) * 1000))
             info = _DXGI_OUTDUPL_FRAME_INFO()
             res = ctypes.c_void_p()
             hr = self._acquire(rem_ms, ctypes.byref(info), ctypes.byref(res))
             if hr == 0:
                 # Moving the mouse triggers S_OK with LastPresentTime == 0 even when desktop pixels
-                # did not change: ignore cursor-only updates so we never re-track the same frame.
-                if self._has_frame and info.LastPresentTime == 0:
+                # did not change (or before the first present, when the surface is still black).
+                if info.LastPresentTime == 0:
                     _com_release(res)
                     self._release_frame()
-                    if wait_ms > 0 and time.perf_counter() < deadline:
+                    if time.perf_counter() < deadline:
                         continue
+                    if not self._has_frame:
+                        return None
                     break
                 tex = ctypes.c_void_p()
                 hr_q = _com_fn(res, 0, ctypes.c_long, ctypes.POINTER(_GUID), ctypes.POINTER(ctypes.c_void_p))(

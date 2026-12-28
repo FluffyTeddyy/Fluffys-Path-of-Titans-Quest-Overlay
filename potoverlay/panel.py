@@ -1137,7 +1137,7 @@ class ControlPanel(QWidget):
                 self.quest_list.addWidget(row)
 
         self.party_status_lbl.setText(app.party_status)
-        pkey = tuple((m.id, m.name, m.map, m.color, m.x is not None) for m in app.party_members)
+        pkey = (bool(app.party_code), tuple((m.id, m.name, m.map, m.color, m.x is not None) for m in app.party_members))
         if pkey != self._party_key:
             self._party_key = pkey
             clear(self.party_list)

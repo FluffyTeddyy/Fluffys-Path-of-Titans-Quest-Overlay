@@ -303,45 +303,47 @@ class Overlay(_ClickThroughWindow):
 
     def paintEvent(self, event):
         st = self.state
-        if self.user_hidden or not st.visible:
+        flash = getattr(self, "_flash", None)
+        has_flash = bool(flash and time.monotonic() < flash[1])
+        if self.user_hidden or (not st.visible and not has_flash):
             return
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         r = float(self.cfg["marker_radius"])
         p.setFont(QFont("Segoe UI", 8, QFont.DemiBold))
 
-        if st.zones:  # fresh water, kept inside the round minimap
-            clip = QPainterPath()
-            if self.cfg["minimap"].get("shape", "circle") == "circle":
-                clip.addEllipse(QRectF(self.ox, self.oy, self.mm_w, self.mm_h))
-            else:
-                clip.addRect(QRectF(self.ox, self.oy, self.mm_w, self.mm_h))
-            draw_zones(p, st.zones, self.ox, self.oy, clip)
+        if st.visible:
+            if st.zones:  # fresh water, kept inside the round minimap
+                clip = QPainterPath()
+                if self.cfg["minimap"].get("shape", "circle") == "circle":
+                    clip.addEllipse(QRectF(self.ox, self.oy, self.mm_w, self.mm_h))
+                else:
+                    clip.addRect(QRectF(self.ox, self.oy, self.mm_w, self.mm_h))
+                draw_zones(p, st.zones, self.ox, self.oy, clip)
 
-        # Always-on layers (fish...) underneath, a bit smaller, so quest & party markers stay on top.
-        for m in st.markers:
-            if m.style and m.style != "player":
-                draw_marker(p, m.x + self.ox, m.y + self.oy, m, r * 0.9, self.cfg["default_marker_color"],
-                            False, alpha=225)
-        draw_names(p, st.markers, self.ox, self.oy, r * 0.9)
-        for m in st.markers:
-            if not m.style:
-                draw_marker(p, m.x + self.ox, m.y + self.oy, m, r, self.cfg["default_marker_color"],
-                            self.cfg["show_labels"])
-        for m in st.markers:
-            if m.style == "player":
-                draw_marker(p, m.x + self.ox, m.y + self.oy, m, r * 1.05, self.cfg["default_marker_color"],
-                            False, alpha=255)
+            # Always-on layers (fish...) underneath, a bit smaller, so quest & party markers stay on top.
+            for m in st.markers:
+                if m.style and m.style != "player":
+                    draw_marker(p, m.x + self.ox, m.y + self.oy, m, r * 0.9, self.cfg["default_marker_color"],
+                                False, alpha=225)
+            draw_names(p, st.markers, self.ox, self.oy, r * 0.9)
+            for m in st.markers:
+                if not m.style:
+                    draw_marker(p, m.x + self.ox, m.y + self.oy, m, r, self.cfg["default_marker_color"],
+                                self.cfg["show_labels"])
+            for m in st.markers:
+                if m.style == "player":
+                    draw_marker(p, m.x + self.ox, m.y + self.oy, m, r * 1.05, self.cfg["default_marker_color"],
+                                False, alpha=255)
 
-        flash = getattr(self, "_flash", None)
-        if flash and time.monotonic() < flash[1]:
+        if has_flash:
             draw_text(p, QPointF(self.ox, self.oy + self.mm_h + 16), flash[0], QColor(255, 220, 90))
-        elif self.cfg["show_status"] and st.status:
+        elif st.visible and self.cfg["show_status"] and st.status:
             colr = QColor(120, 230, 120) if st.tracking else QColor(200, 200, 200)
             draw_text(p, QPointF(self.ox, self.oy + self.mm_h + 16), st.status, colr)
 
-        legend = list(st.legend) if self.cfg.get("show_legend") else []
-        if legend or self.notes:
+        legend = list(st.legend) if st.visible and self.cfg.get("show_legend") else []
+        if st.visible and (legend or self.notes):
             p.setFont(QFont("Segoe UI", 9, QFont.DemiBold))
             fm = p.fontMetrics()
             right = self.ox - 10  # right-aligned against the minimap's left edge

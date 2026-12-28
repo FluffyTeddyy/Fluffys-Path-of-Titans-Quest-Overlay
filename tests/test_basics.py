@@ -271,13 +271,21 @@ def test_hud_hires() -> None:
             fix = fix or loc.locate(crop, mask, cfg["minimap_upscale"] * 1080 / h)
         if fix is None:
             # Screenshots predating Potservers' Dec 2026 map re-render won't match the new art;
-            # verify the scaled layout still frames the minimap circle and test SIFT at this scale
-            # on a crop from the current Gondwa image.
-            syn = cv2.resize(gondwa_full[1700:2200, 1750:2250], (mm["w"], mm["h"]), interpolation=cv2.INTER_AREA)
-            loc.reset()
-            loc.scale_hint = None
-            for _ in range(6):
-                fix = fix or loc.locate(syn, mask, cfg["minimap_upscale"] * 1080 / h)
+            # verify the scaled layout still frames the minimap circle (size, position, dark corners)
+            # and test SIFT at this exact scaled resolution on a crop from the current Gondwa image.
+            s_ref = min(w, h) / 1080.0
+            exp_size = round(C.HUD_1080["minimap"]["size"] * s_ref)
+            exp_x = round(w - C.HUD_1080["minimap"]["right"] * s_ref)
+            exp_y = round(C.HUD_1080["minimap"]["top"] * s_ref)
+            layout_ok = (abs(mm["w"] - exp_size) <= 2 and mm["w"] == mm["h"]
+                         and abs(mm["x"] - exp_x) <= 2 and abs(mm["y"] - exp_y) <= 2
+                         and crop.shape[:2] == (mm["h"], mm["w"]))
+            if layout_ok:
+                syn = cv2.resize(gondwa_full[1700:2200, 1750:2250], (mm["w"], mm["h"]), interpolation=cv2.INTER_AREA)
+                loc.reset()
+                loc.scale_hint = None
+                for _ in range(6):
+                    fix = fix or loc.locate(syn, mask, cfg["minimap_upscale"] * 1080 / h)
         check("minimap found on Gondwa", fix is not None)
         out: dict = {}
         th = threading.Thread(target=lambda: out.update(lines=WindowsOcr().read_lines(
@@ -406,6 +414,8 @@ def test_game_maps() -> None:
         check("USE_GAME_MAPS off: nothing", C.map_image_path("riparia") is None)
     finally:
         C.MAPS_DIR, C.GAME_MAPS_DIR, C.USE_GAME_MAPS = saved
+        import shutil
+        shutil.rmtree(tmp, ignore_errors=True)
     shipped = C.GAME_MAPS_DIR / "riparia.json"
     if shipped.exists() and C.map_image_path("riparia", game=False):
         print(f"  (here: Riparia uses {C.map_image_path('riparia', game=True).relative_to(C.ROOT)})")
@@ -424,24 +434,83 @@ def test_overlay_hidden_from_capture() -> None:
     cfg = dict(DEFAULTS)
     cfg["minimap"] = {"x": 200, "y": 200, "w": 160, "h": 160, "shape": "circle"}
     grab = ScreenGrabber(1)
-    region = {"x": 200 - PAD, "y": 200 - PAD, "w": 160 + 2 * PAD, "h": 160 + 2 * PAD}
-    before = grab.grab(region).astype(np.int16)
-    ov = Overlay(cfg, grab.monitor)
-    markers = [Marker(x, y, "#ff00ff", "t", True) for x in range(20, 160, 20) for y in range(20, 160, 20)]
-    ov.set_state(OverlayState(True, True, markers, "test"))
-    ov.show()
-    t_end = time.time() + 0.8
-    while time.time() < t_end:
+    try:
+        region = {"x": 200 - PAD, "y": 200 - PAD, "w": 160 + 2 * PAD, "h": 160 + 2 * PAD}
+        before = grab.grab(region).astype(np.int16)
+        ov = Overlay(cfg, grab.monitor)
+        markers = [Marker(x, y, "#ff00ff", "t", True) for x in range(20, 160, 20) for y in range(20, 160, 20)]
+        ov.set_state(OverlayState(True, True, markers, "test"))
+        ov.show()
+        t_end = time.time() + 0.8
+        while time.time() < t_end:
+            app.processEvents()
+            time.sleep(0.02)
+        after = grab.grab(region).astype(np.int16)
+        visible_on_screen = ov.isVisible()
+        ov.close()
         app.processEvents()
-        time.sleep(0.02)
-    after = grab.grab(region).astype(np.int16)
-    visible_on_screen = ov.isVisible()
-    ov.close()
-    app.processEvents()
+    finally:
+        grab.close()
     magenta = np.sum((after[:, :, 2] > 200) & (after[:, :, 0] > 200) & (after[:, :, 1] < 60))
     diff = float(np.mean(np.abs(after - before)))
     check("overlay window shown", visible_on_screen)
     check("markers not in capture", magenta < 20, f"{magenta} magenta px, mean diff {diff:.2f}")
+
+
+def test_regressions() -> None:
+    import shutil
+    import tempfile
+    from pathlib import Path
+
+    from potoverlay import config as C
+    from potoverlay.locator import imread_any
+    from potoverlay.removed import drop_removed
+
+    print("code-review regressions (quests, config, locator, removed)")
+    # Waystone quest must beat an objective-less exploration quest named after the same POI,
+    # even with an OCR typo in the item name; and "Find Location: Rock Maze" must not match "Collect 15 Rocks".
+    db = QuestDB("test", [
+        Quest("Central Waystone", [], id="explore_cw", poi="Central Waystone"),
+        Quest("Central Waystone", [(10.0, 10.0)], id="ws_cw", poi="Central Waystone",
+              objectives=["Restore Waystone at Central Waystone by Delivering Glow Mushrooms!"],
+              targets=[(12.0, 12.0)]),
+        Quest("Gather Rocks", [(20.0, 20.0)], id="q_rocks", poi="Rock Maze",
+              objectives=["Collect 15 Rocks"]),
+    ])
+    t = ActiveQuestTracker(db)
+    ws_groups = t.detect_groups(["Quests", "Central Waystone",
+                                 "- Restore Waystone at Central Waystone by Delivering Gl0w Mushrooms!"])
+    check("waystone quest beats objective-less exploration quest", ws_groups == [frozenset({"ws_cw"})], str(ws_groups))
+    loc_groups = t.detect_groups(["Quests", "Explore", "- Find Location: Rock Maze"])
+    check("Find Location: Rock Maze is not hijacked by Collect 15 Rocks", loc_groups == [], str(loc_groups))
+
+    # Corrupt config.json recovers to defaults and backs up the broken file; list_maps deduplicates & filters.
+    tmp = Path(tempfile.mkdtemp(prefix="potoverlay_reg_"))
+    saved_cfg, saved_maps = C.CONFIG_PATH, C.MAPS_DIR
+    try:
+        C.CONFIG_PATH = tmp / "config.json"
+        C.CONFIG_PATH.write_text("{broken json", encoding="utf-8")
+        loaded = C.load_config()
+        check("corrupt config.json falls back to defaults with backup",
+              loaded["tracking_fps"] == C.DEFAULTS["tracking_fps"] and (tmp / "config.json.bak").exists())
+        C.save_config(loaded)
+        check("atomic save_config writes valid JSON", C.load_config()["tracking_fps"] == loaded["tracking_fps"]
+              and not (tmp / "config.json.tmp").exists())
+        C.MAPS_DIR = tmp / "maps"
+        C.MAPS_DIR.mkdir()
+        (C.MAPS_DIR / "gondwa.png").write_bytes(b"a")
+        (C.MAPS_DIR / "gondwa.webp").write_bytes(b"b")
+        (C.MAPS_DIR / "bad name.png").write_bytes(b"c")
+        (C.MAPS_DIR / "folder.png").mkdir()
+        check("list_maps deduplicates and skips unsafe/dir entries", C.list_maps() == ["gondwa"], str(C.list_maps()))
+        check("imread_any returns None on missing path", imread_any(tmp / "does_not_exist.png") is None)
+    finally:
+        C.CONFIG_PATH, C.MAPS_DIR = saved_cfg, saved_maps
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    # drop_removed handles markers with empty points/world_points without IndexError.
+    data = {"markers": [{"id": "burrow", "points": [], "world_points": []}]}
+    check("drop_removed handles empty points", drop_removed("riparia", data)["markers"][0]["points"] == [])
 
 
 if __name__ == "__main__":
@@ -454,6 +523,7 @@ if __name__ == "__main__":
     test_hud_hires()
     test_map_detection()
     test_game_maps()
+    test_regressions()
     test_overlay_hidden_from_capture()
     print("\nALL PASSED" if failures == 0 else f"\n{failures} FAILED")
     sys.exit(1 if failures else 0)

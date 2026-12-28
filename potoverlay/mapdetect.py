@@ -7,6 +7,7 @@ from typing import Callable
 
 import numpy as np
 
+from . import config as C
 from .locator import Fix, MapLocator
 
 log = logging.getLogger(__name__)
@@ -51,8 +52,10 @@ class MultiMapTracker:
         self._locators: dict[str, MapLocator] = locators if locators is not None else {}
         for n, loc in list(self._locators.items()):
             try:
+                expected = C.map_image_path(n)
                 st = loc.map_path.stat()
-                fresh = (st.st_size, st.st_mtime_ns) == getattr(loc, "source_stamp", None)
+                fresh = ((expected is None or loc.map_path == expected)
+                         and (st.st_size, st.st_mtime_ns) == getattr(loc, "source_stamp", None))
             except OSError:
                 fresh = False
             if fresh:
@@ -81,6 +84,7 @@ class MultiMapTracker:
         if self.auto:
             self._search_until = now + seconds
             self._last_ok = None  # don't wait search_after_s first
+            self._streak_map, self._streak = None, 0
 
     def _found(self) -> None:
         """The minimap matches the active map: stop searching, free the others."""
@@ -121,6 +125,7 @@ class MultiMapTracker:
         if self._search_until is not None and now >= self._search_until:  # F9 search ran out
             self._search_until = None
             self.searching = None
+            self._streak_map, self._streak = None, 0
             self._unload_others()
         lost_for = math.inf if self._last_ok is None else now - self._last_ok
         others = [n for n in self.names if n != self.active and n not in self.errors]

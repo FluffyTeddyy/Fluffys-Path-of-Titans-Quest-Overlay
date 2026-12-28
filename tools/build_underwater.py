@@ -48,7 +48,10 @@ def spawns(map_name: str, markers: list[dict]):
 def build(map_name: str) -> dict:
     markers = json.loads((C.DATA_DIR / "potservers" / f"map_{map_name}.json").read_text(encoding="utf-8"))
     markers = markers["data"].get("markers", [])
-    img = imread_any(C.map_image_path(map_name, game=False))  # water_score knows Potservers' colours
+    path = C.map_image_path(map_name, game=False)
+    img = imread_any(path) if path is not None else None  # water_score knows Potservers' colours
+    if img is None:
+        raise FileNotFoundError(f"Could not read Potservers map image for {map_name!r}")
     size = img.shape[0]
     score, _ = F.water_score(img, markers, map_name)
     water = cv2.morphologyEx((score > 0).astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
@@ -100,7 +103,7 @@ def main() -> int:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     for f in sorted((C.DATA_DIR / "potservers").glob("map_*.json")):
         name = f.stem[4:]
-        if C.map_image_path(name) is None:
+        if C.map_image_path(name, game=False) is None:
             print(f"[{name}] no map image, skipping")
             continue
         data = build(name)

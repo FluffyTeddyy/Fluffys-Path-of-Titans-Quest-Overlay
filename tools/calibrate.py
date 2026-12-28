@@ -65,12 +65,19 @@ class Picker(QWidget):
 
     def mouseMoveEvent(self, e):
         if self.drag_start is not None:
-            end = e.position().toPoint()
+            bounds = self.rect()
+            raw = e.position().toPoint()
+            end = QPoint(min(max(raw.x(), bounds.left()), bounds.right()),
+                         min(max(raw.y(), bounds.top()), bounds.bottom()))
             if self.key == "minimap" and self.shape == "circle":
-                # Keep it square for a round minimap.
-                d = max(abs(end.x() - self.drag_start.x()), abs(end.y() - self.drag_start.y()))
-                end = QPoint(self.drag_start.x() + (d if end.x() >= self.drag_start.x() else -d),
-                             self.drag_start.y() + (d if end.y() >= self.drag_start.y() else -d))
+                # Keep it square for a round minimap, staying inside the monitor bounds.
+                dx = end.x() - self.drag_start.x()
+                dy = end.y() - self.drag_start.y()
+                max_x = (bounds.right() - self.drag_start.x()) if dx >= 0 else (self.drag_start.x() - bounds.left())
+                max_y = (bounds.bottom() - self.drag_start.y()) if dy >= 0 else (self.drag_start.y() - bounds.top())
+                d = min(max(abs(dx), abs(dy)), max_x, max_y)
+                end = QPoint(self.drag_start.x() + (d if dx >= 0 else -d),
+                             self.drag_start.y() + (d if dy >= 0 else -d))
             self.rects[self.key] = QRect(self.drag_start, end).normalized()
             self.update()
 
@@ -99,13 +106,15 @@ class Picker(QWidget):
 
     def finish(self):
         disk = C.load_config()
-        mm = self.rects["minimap"]
+        sw, sh = int(self.shot.shape[1]), int(self.shot.shape[0])
+        bounds = QRect(0, 0, sw, sh)
+        mm = self.rects["minimap"].intersected(bounds)
         disk["minimap"] = {"x": mm.x(), "y": mm.y(), "w": mm.width(), "h": mm.height(), "shape": self.shape}
         qp = self.rects.get("quest_panel")
+        qp = qp.intersected(bounds) if qp else None
         disk["quest_panel"] = ({"x": qp.x(), "y": qp.y(), "w": qp.width(), "h": qp.height()}
-                               if qp else {"x": 0, "y": 0, "w": 0, "h": 0})
+                               if qp and qp.width() > 0 and qp.height() > 0 else {"x": 0, "y": 0, "w": 0, "h": 0})
         disk["monitor"] = self.cfg["monitor"]
-        sw, sh = int(self.shot.shape[1]), int(self.shot.shape[0])
         disk["screen_size"] = [sw, sh]
         # Remember it for this screen size, so switching resolutions later just works.
         disk.setdefault("layouts", {})[f"{sw}x{sh}"] = {

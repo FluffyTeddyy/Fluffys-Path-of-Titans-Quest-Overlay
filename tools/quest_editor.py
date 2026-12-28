@@ -116,7 +116,14 @@ class Editor(QMainWindow):
         return self.db.quests[row] if self.db and 0 <= row < len(self.db.quests) else None
 
     def load_map(self, name: str) -> None:
-        if not name or not C.is_safe_map_name(name) or not self.confirm_discard():
+        if not name or not C.is_safe_map_name(name) or name == self.map_name:
+            return
+        if not self.confirm_discard():
+            idx = self.map_box.findData(self.map_name)
+            if idx >= 0:
+                self.map_box.blockSignals(True)
+                self.map_box.setCurrentIndex(idx)
+                self.map_box.blockSignals(False)
             return
         path = C.map_image_path(name)
         self.scene.clear()

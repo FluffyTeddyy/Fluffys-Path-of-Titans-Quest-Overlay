@@ -214,11 +214,17 @@ def _trim_junk(item: str) -> str:
 def _ocr_verb(v: str) -> str:
     return "collect" if v.endswith("llect") else "deliver" if v.startswith("del") else v
 _obj_waystone = re.compile(r"^restore waystone at (.+?) by delivering (.+)$")
+_non_count_verb = re.compile(r"^(restore|find|visit|explore|travel|reach|eat|drink|sleep)\b")
 
 
 def objective_score(key: str, line: str) -> float:
     """Compare a known objective with an OCR'd one. The item must match closely; most of the
     wording ("Collect 15 ... Mushrooms") is shared between quests and mustn't carry the score."""
+    kw, lw = _obj_waystone.match(key), _obj_waystone.match(line)
+    if kw and lw:
+        return min(fuzz.ratio(kw[1], lw[1]), fuzz.ratio(kw[2], lw[2]))
+    if kw or lw:
+        return min(fuzz.ratio(key, line), 80.0)  # different kinds of objective
     k, l = _obj_count.match(key), _obj_count_ocr.match(line)
     if k and l:
         if k[1] != _ocr_verb(l[1]):
@@ -227,15 +233,10 @@ def objective_score(key: str, line: str) -> float:
         # Wrong count: still usable (the game's count can differ from the data, and OCR misreads
         # digits), just a slightly worse match so the right count wins when both exist.
         return s - 6 if k[2] != l[2] else s
-    if k and not l and len(line) >= len(k[3]):
+    if k and not l and len(line) >= len(k[3]) and not _non_count_verb.match(line):
         # OCR mangled the verb or the count ("—cbllect 15", "collect 158milk cap"): the item name
         # must still be clearly there, and the count can't be trusted.
         return fuzz.partial_ratio(k[3], line) - 8
-    k, l = _obj_waystone.match(key), _obj_waystone.match(line)
-    if k and l:
-        return min(fuzz.ratio(k[1], l[1]), fuzz.ratio(k[2], l[2]))
-    if k or l:
-        return min(fuzz.ratio(key, line), 80.0)  # different kinds of objective
     return match_score(key, line)
 
 
@@ -254,7 +255,12 @@ class PanelEntry:
 
 
 HOARD_KEY = "title:hoard"
-HOARD_TYPES = ("Gemstones", "Beachcomber", "Scavenger")  # seen so far; others are read off the HUD
+HOARD_TYPES = ("Gemstones", "Beachcomber", "Scavenger", "Nesting Materials")  # seen so far; others read off HUD
+
+
+def is_hoard_key(key: str | None) -> bool:
+    """True for any Hoard event detection key (old bare HOARD_KEY or per-type 'title:hoard:...')."""
+    return bool(key) and (key == HOARD_KEY or key.startswith(HOARD_KEY + ":"))
 # Lines that are never a quest title: the Hoard event's stats and timers, its "Collect as much as
 # you can" line, and "Time Left" lines.
 _not_title = re.compile(r"^(tier \d|reward|rank\b|score\b|top\b|time left|collect as much)")
@@ -492,8 +498,10 @@ class ActiveQuestTracker:
             if any(is_hoard_title(t) for t in e.titles):
                 # The Hoard event: not in the catalog; the app shows all its items instead.
                 label = hoard_label(next(t for t in e.titles if is_hoard_title(t)))
+                # Key includes the Hoard type so switching servers to a different Hoard starts fresh.
+                hkey = f"{HOARD_KEY}:{normalize(label)}"
                 # Its "candidates" are the item names read (the app turns those into markers).
-                out.append(Detection(HOARD_KEY, frozenset(e.items), None, label, label))
+                out.append(Detection(hkey, frozenset(e.items), None, label, label))
                 e.titles = [t for t in e.titles if not is_hoard_title(t)]
             if any(is_nest_quest(t) for t in e.titles) or any(is_nest_quest(o) for o in e.objectives):
                 # The nest quest: the app shows the nest materials while it's listed.
@@ -527,6 +535,11 @@ class ActiveQuestTracker:
             # progress counter ("3/15") isn't consulted (OCR garbles it, e.g. "3/1 5").
             for obj in e.objectives:
                 scored = self._score_objective(obj)
+                # Prefer real catalog objectives over name-only fallbacks (objective-less exploration
+                # quests named after a POI must not tie or beat "Restore Waystone at <POI>").
+                real = [x for x in scored if not x[2].startswith("name:")]
+                if real and max(s for s, _, _ in real) >= self.threshold:
+                    scored = real
                 top = max((s for s, _, _ in scored), default=0.0)
                 if top < self.threshold:
                     continue

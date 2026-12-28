@@ -174,6 +174,35 @@ def main() -> int:
     check("config rejects unsafe map names",
           qf_rejected == len(bad_maps) and all(C.map_image_path(bm) is None for bm in bad_maps))
 
+    # Regression: an interrupted map image download during --refresh still retries on next run.
+    mdata = json.loads((src / "map_riparia.json").read_text(encoding="utf-8"))
+    for im in mdata["data"]["images"]:
+        if im["size"] == 4096 and im["format"] == "webp":
+            im["url"] = im["url"] + "_v2"
+    v2_bytes = json.dumps(mdata).encode("utf-8")
+    fail_once = {"img": True}
+
+    def flaky_map_fetch(url: str) -> bytes:
+        if url.endswith("/maps/riparia"):
+            return v2_bytes
+        if "/maps/riparia/image" in url:
+            if fail_once["img"]:
+                fail_once["img"] = False
+                raise RuntimeError("network drop mid-image")
+            return b"v2 image"
+        raise AssertionError(f"unexpected URL {url}")
+
+    F.fetch = flaky_map_fetch
+    (tmp / "maps" / "riparia.webp").write_bytes(b"v1 image")
+    try:
+        F.fetch_map("riparia", refresh=True)
+    except RuntimeError:
+        pass
+    F.fetch_map("riparia", refresh=True)
+    check("interrupted map image refresh retries on next run",
+          (tmp / "maps" / "riparia.webp").read_bytes() == b"v2 image")
+
+    shutil.rmtree(tmp, ignore_errors=True)
     print("\nALL PASSED" if failures == 0 else f"\n{failures} FAILED")
     return 1 if failures else 0
 

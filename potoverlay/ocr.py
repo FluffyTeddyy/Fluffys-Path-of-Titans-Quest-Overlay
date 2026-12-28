@@ -37,7 +37,6 @@ class WindowsOcr:
     def __init__(self, language: str = ""):
         from winrt.windows.media.ocr import OcrEngine
 
-        self._loop = asyncio.new_event_loop()
         if language:
             from winrt.windows.globalization import Language
 
@@ -49,6 +48,7 @@ class WindowsOcr:
                 f"Windows OCR has no engine for language '{language or 'display language'}'. "
                 "Install the language's OCR pack under Settings > Time & language > Language."
             )
+        self._loop = asyncio.new_event_loop()
         self.max_dim = int(OcrEngine.max_image_dimension)
 
     def read_lines(self, bgr: np.ndarray, upscale: float = 1.0, preprocess: bool = True) -> list[str]:

@@ -38,7 +38,7 @@ from .markers import Marker, OverlayState, assign_colors, item_color, layout_lay
 from .overlay import MapScreenOverlay, Overlay  # noqa: E402
 from .panel import ControlPanel  # noqa: E402
 from .party import DEFAULT_RELAY_URL, PartyWorker, make_room_code, normalize_code, room_id  # noqa: E402
-from .quests import HOARD_KEY, NEST_KEY, ActiveQuestTracker, Quest, QuestDB, objective_id  # noqa: E402
+from .quests import HOARD_KEY, NEST_KEY, ActiveQuestTracker, Quest, QuestDB, is_hoard_key, objective_id  # noqa: E402
 from .questlog import QuestLog  # noqa: E402
 from .updates import UpdateChecker  # noqa: E402
 from .winutil import GlobalHotkey, game_in_view, game_is_focused, region_points  # noqa: E402
@@ -112,7 +112,7 @@ class TrackerWorker(QThread):
         self._stop = False
         self._lock = threading.Lock()
         self._map_name = cfg["active_map"]
-        self._map_dirty = True
+        self._map_dirty = False
         self._map_search = False  # F9: look on the other maps too
         self._layers_dirty = False  # food or fresh water switched: load them again
         self._party_members: list = []  # PartyMember list from PartyWorker
@@ -188,7 +188,7 @@ class TrackerWorker(QThread):
     def set_active(self, active: list) -> None:
         """(candidate quest keys, title, objective) triples, pairs, or plain candidate sets."""
         self.active = list(active)
-        hoard = next((it for it in self.active if isinstance(it, tuple) and len(it) > 2 and it[2] == HOARD_KEY), None)
+        hoard = next((it for it in self.active if isinstance(it, tuple) and len(it) > 2 and is_hoard_key(it[2])), None)
         # (Hoard entries carry the item names read from the HUD where quests carry candidates.)
         self._hoard = (hoard[1], frozenset(hoard[0])) if hoard else None
         # "Finish Nest Construction" in the quest list: show the nest materials (as nesting mode).
@@ -319,6 +319,12 @@ class TrackerWorker(QThread):
         mm = cfg["minimap"]
         w, h, shape = int(mm["w"]), int(mm["h"]), mm.get("shape", "circle")
         grab = ScreenGrabber(cfg["monitor"])
+        try:
+            self._run_loop(grab, cfg, mm, w, h, shape)
+        finally:
+            grab.close()
+
+    def _run_loop(self, grab, cfg: dict, mm: dict, w: int, h: int, shape: str) -> None:
         if hasattr(grab, "enable_fast"):
             grab.enable_fast()
         mask = build_minimap_mask(w, h, shape, cfg["center_mask"], cfg["edge_mask"])
@@ -367,11 +373,17 @@ class TrackerWorker(QThread):
             try:
                 t0 = time.perf_counter()
                 with self._lock:
-                    if self._map_dirty:  # map picked by hand in the tray menu
+                    map_switched = self._map_dirty
+                    if map_switched:  # map picked by hand in the tray menu
                         maps.set_active(self._map_name)
                         last_fix = None
+                        last_player = None
+                        inlier_hist.clear()
+                        still.reset()
+                        map_still.reset()
+                        self.set_active([])
                         db, index, smooth = self.db, self.db.by_key(), None
-                        self._load_layers(self._map_name)
+                        self._load_layers(maps.active or self._map_name)
                         self._map_dirty = False
                     if getattr(self, "_map_search", False):
                         maps.request_search(time.perf_counter())
@@ -379,6 +391,13 @@ class TrackerWorker(QThread):
                     if self._layers_dirty:
                         self._load_layers(maps.active or self._map_name)
                         self._layers_dirty = False
+                if map_switched and on_map_screen:
+                    on_map_screen = False
+                    detector.reset_viewport()
+                    last_view = prev_vel = view_smooth = None
+                    lead_xy = (0.0, 0.0)
+                    last_move_t = 0.0
+                    self._leave_map_screen()
 
                 if not game_shown(cfg, mon, mm):
                     self.state_ready.emit(OverlayState(False))
@@ -592,6 +611,10 @@ class TrackerWorker(QThread):
                 if switched:
                     db = load_db(name)
                     index, smooth = db.by_key(), None
+                    last_player = None
+                    inlier_hist.clear()
+                    still.reset()
+                    self.set_active([])
                     self._load_layers(name)
                     with self._lock:
                         self._map_name, self.db = name, db
@@ -709,7 +732,6 @@ class TrackerWorker(QThread):
                 lead_xy = (0.0, 0.0)
                 last_move_t = 0.0
                 _sleep_until(time.perf_counter() + 1.0, lambda: self._stop)
-        grab.close()
 
 
 def _distance(pts: list, player) -> float:
@@ -745,7 +767,7 @@ def pick_labeled(active: list, index: dict[str, Quest], player, nearby=None) -> 
             group, label, key = (tuple(item) + (None,))[:3]
         else:
             group, label, key = item, None, None
-        if key in (HOARD_KEY, NEST_KEY):  # Hoard event, nest quest: shown as layers of their items
+        if is_hoard_key(key) or key == NEST_KEY:  # Hoard event, nest quest: shown as layers of their items
             continue
         cands = [index[k] for k in group if k in index]
         if not cands:
@@ -911,36 +933,40 @@ class QuestWorker(QThread):
         except Exception as e:
             self.failed.emit(f"OCR unavailable: {e}")
             return
-        grab = ScreenGrabber(cfg["monitor"])
-        region = cfg["quest_panel"]
-        upscale = C.ocr_upscale_for(cfg, grab.monitor["width"], grab.monitor["height"])
-        while not self._stop:
-            t0 = time.perf_counter()
-            with self._lock:
-                if self._pending_db is not None:
-                    self.tracker.set_db(self._pending_db)
-                    self._pending_db = None
-            if self._refresh:
-                self._refresh = False
-                try:
-                    self._do_refresh(ocr, grab, region, upscale)
-                except Exception:
-                    log.exception("Quest refresh failed")
-            elif not self.paused and game_shown(cfg, grab.monitor, region):
-                try:
-                    lines = ocr.read_lines(grab.grab(region), upscale)
-                    self.tracker.update(lines)
-                    self.qlog.saw(lines)
-                    if self.tracker.dropped:
-                        self.qlog.write("dropped (not seen in the last reads)", sorted(set(self.tracker.dropped)))
-                    if self.tracker.added:
-                        self.qlog.write("added", sorted(set(self.tracker.added)), [lines])
-                    self.active_changed.emit(self.tracker.labeled_objectives, lines)
-                except Exception:
-                    log.exception("OCR read failed")
-            _sleep_until(t0 + float(cfg["ocr_interval_s"]), lambda: self._stop or self._refresh)
-        grab.close()
-        ocr.close()
+        grab = None
+        try:
+            grab = ScreenGrabber(cfg["monitor"])
+            region = cfg["quest_panel"]
+            upscale = C.ocr_upscale_for(cfg, grab.monitor["width"], grab.monitor["height"])
+            while not self._stop:
+                t0 = time.perf_counter()
+                with self._lock:
+                    if self._pending_db is not None:
+                        self.tracker.set_db(self._pending_db)
+                        self._pending_db = None
+                if self._refresh:
+                    self._refresh = False
+                    try:
+                        self._do_refresh(ocr, grab, region, upscale)
+                    except Exception:
+                        log.exception("Quest refresh failed")
+                elif not self.paused and game_shown(cfg, grab.monitor, region):
+                    try:
+                        lines = ocr.read_lines(grab.grab(region), upscale)
+                        self.tracker.update(lines)
+                        self.qlog.saw(lines)
+                        if self.tracker.dropped:
+                            self.qlog.write("dropped (not seen in the last reads)", sorted(set(self.tracker.dropped)))
+                        if self.tracker.added:
+                            self.qlog.write("added", sorted(set(self.tracker.added)), [lines])
+                        self.active_changed.emit(self.tracker.labeled_objectives, lines)
+                    except Exception:
+                        log.exception("OCR read failed")
+                _sleep_until(t0 + float(cfg["ocr_interval_s"]), lambda: self._stop or self._refresh)
+        finally:
+            if grab is not None:
+                grab.close()
+            ocr.close()
 
 
 def game_shown(cfg: dict, monitor: dict, region: dict) -> bool:
@@ -969,9 +995,7 @@ class App:
         self.monitor = grab.monitor
         grab.close()
         self.cfg = self._load_cfg()
-        maps = C.list_maps()
-        if not self.cfg["active_map"] and maps:
-            self.cfg["active_map"] = maps[0]
+        self.cfg["active_map"] = self._resolve_active_map(self.cfg.get("active_map", ""))
         self.last_lines: list[str] = []
         self.active: list[frozenset[str]] = []
         self.db = QuestDB(self.cfg["active_map"])
@@ -1101,28 +1125,43 @@ class App:
         self.tracker.maps_locked = getattr(self, "_maps_locked", False)
         if self.party_members:
             self.tracker.set_party_members(self.party_members)
-        self.tracker.state_ready.connect(self.overlay.set_state)
-        self.tracker.view_ready.connect(self.map_overlay.set_state)
-        self.tracker.map_screen.connect(self.on_map_screen)
-        self.tracker.map_detected.connect(self.on_map_detected)
-        self.tracker.finished.connect(lambda w=self.tracker: self._tracker_ended(w))
-        self.tracker.start()
+        tr = self.tracker
+        tr.state_ready.connect(lambda s, w=tr: self.overlay.set_state(s) if w is self.tracker else None)
+        tr.view_ready.connect(lambda s, w=tr: self.map_overlay.set_state(s) if w is self.tracker else None)
+        tr.map_screen.connect(lambda on, w=tr: self.on_map_screen(on) if w is self.tracker else None)
+        tr.map_detected.connect(lambda n, d, w=tr: self.on_map_detected(n, d) if w is self.tracker else None)
+        tr.finished.connect(lambda w=tr: self._tracker_ended(w))
+        tr.start()
         if self.cfg["ocr_enabled"] and C.region_ok(self.cfg["quest_panel"]) and not self.cfg["show_all_quests"]:
-            self.quests = QuestWorker(self.cfg, db)
-            self.quests.active_changed.connect(self.on_active)
-            self.quests.refreshed.connect(self.on_refreshed)
-            self.quests.failed.connect(lambda msg: self.tray.showMessage("PoT Quest Overlay", msg))
-            self.quests.start()
+            qw = self.quests = QuestWorker(self.cfg, db)
+            qw.active_changed.connect(lambda lab, lines, w=qw: self.on_active(lab, lines) if w is self.quests else None)
+            qw.refreshed.connect(lambda c, w=qw: self.on_refreshed(c) if w is self.quests else None)
+            qw.failed.connect(lambda msg, w=qw: self.tray.showMessage("PoT Quest Overlay", msg) if w is self.quests else None)
+            qw.start()
         elif not self.cfg["show_all_quests"]:
             log.warning("Quest panel not calibrated; no quests will show until you calibrate it "
                         "or enable 'Show all quests'")
 
+    @staticmethod
+    def _resolve_active_map(name: str) -> str:
+        maps = C.list_maps()
+        if not maps:
+            return name if C.is_safe_map_name(name) else ""
+        if name in maps:
+            return name
+        low = (name or "").strip().lower()
+        for m in maps:
+            if m.lower() == low:
+                return m
+        return maps[0]
+
     def _tracker_ended(self, wkr: "TrackerWorker") -> None:
         """The tracker stopped without being asked to (an error while starting): take its last markers
         off the screen rather than leave them frozen there."""
-        if wkr._stop:
+        if wkr._stop or wkr is not self.tracker:
             return
         log.error("Tracking stopped unexpectedly; restart the overlay (tray) to start it again")
+        self.map_screen_open = False
         self.overlay.set_state(OverlayState(False))
         self.map_overlay.set_state(OverlayState(False))
 
@@ -1142,10 +1181,10 @@ class App:
 
     def restart(self) -> None:
         self.stop_workers()
+        self.map_screen_open = False
         old_map = self.cfg.get("active_map", "")
         self.cfg = self._load_cfg()
-        if not self.cfg["active_map"]:
-            self.cfg["active_map"] = old_map
+        self.cfg["active_map"] = self._resolve_active_map(self.cfg.get("active_map") or old_map)
         self.overlay.apply_geometry(self.cfg, self.monitor)
         self.map_overlay.set_state(OverlayState(False))
         self.map_overlay.apply_geometry(self.cfg, self.monitor)
@@ -1212,6 +1251,7 @@ class App:
         p.setProcessChannelMode(QProcess.MergedChannels)
         p.readyReadStandardOutput.connect(self._on_update_output)
         p.finished.connect(self._on_update_finished)
+        p.errorOccurred.connect(lambda err, proc=p: self._on_update_error(proc, err))
         self._update_proc = p
         p.start(*C.module_command(*self.UPDATE_MODULE))
         self._build_menu()
@@ -1251,6 +1291,13 @@ class App:
     def _update_text(self) -> str:
         return f"Updating quest data in the background: {self._update_progress} (keep playing)"
 
+    def _on_update_error(self, proc: QProcess, err) -> None:
+        if proc is not self._update_proc:
+            return
+        if err == QProcess.FailedToStart:
+            self._update_last_line = proc.errorString() or "couldn't start the data updater"
+            self._on_update_finished(-1)
+
     def _on_update_finished(self, code: int, _status=None) -> None:
         self._finished_proc = self._update_proc  # keep it alive until Qt is done with this signal
         self._update_proc = None
@@ -1258,6 +1305,7 @@ class App:
             self.data_update = ""
             after = self._quest_names_on_disk()
             new, gone = len(after - self._update_before), len(self._update_before - after)
+            self._locators = {}  # pick up newly downloaded map pictures / retired game_maps overrides
             self.restart()  # loads the new quest files
             self._notify("Quest data updated",
                          f"Now using the new quests ({new} new, {gone} removed). Nothing else to do.")
@@ -1287,6 +1335,8 @@ class App:
         self.cfg["active_map"] = name
         self.db = db
         self.active = []
+        if self.tracker:
+            self.tracker.set_active([])
         if self.quests:
             self.quests.set_db(db)
         self._save_cfg_key("active_map", name)
@@ -1406,6 +1456,7 @@ class App:
         """Tray: show every spawn of the nest materials, in their item colours."""
         self.cfg["nesting_mode"] = bool(on)  # the tracker reads this live
         self._save_cfg_key("nesting_mode", bool(on))
+        self._sync_panel()
 
     def set_stay_when_game_visible(self, on: bool) -> None:
         """Tray: keep the overlay up while the game is still in plain sight behind another window's
@@ -1479,11 +1530,11 @@ class App:
         relay = self._party_relay_url()
         self.party_code = norm
         self.party_status = f"Connecting to {norm}..."
-        self.party = PartyWorker(relay, norm, self.cfg.get("party_name", ""),
-                                 lambda: self.tracker.position if self.tracker else None)
-        self.party.members_changed.connect(self._on_party_members)
-        self.party.status_changed.connect(self._on_party_status)
-        self.party.start()
+        pw = self.party = PartyWorker(relay, norm, self.cfg.get("party_name", ""),
+                                      lambda: getattr(self.tracker, "position", None))
+        pw.members_changed.connect(lambda m, w=pw: self._on_party_members(w, m))
+        pw.status_changed.connect(lambda s, w=pw: self._on_party_status(w, s))
+        pw.start()
         if self.panel:
             self.panel.sync()
         return True
@@ -1494,7 +1545,7 @@ class App:
             self.party = None
             w.stop()
             if not w.wait(2500):
-                self._stragglers.append(w)
+                self._stragglers = [t for t in self._stragglers if t.isRunning()] + [w]
         self.party_code = ""
         self.party_members = []
         self.party_status = "Not in a party"
@@ -1503,14 +1554,18 @@ class App:
         if self.panel:
             self.panel.sync()
 
-    def _on_party_members(self, members: list) -> None:
+    def _on_party_members(self, w: PartyWorker, members: list) -> None:
+        if w is not self.party:
+            return
         self.party_members = list(members)
         if self.tracker is not None:
             self.tracker.set_party_members(self.party_members)
         if self.panel:
             self.panel.sync_live()
 
-    def _on_party_status(self, status: str) -> None:
+    def _on_party_status(self, w: PartyWorker, status: str) -> None:
+        if w is not self.party:
+            return
         self.party_status = status
         if self.panel:
             self.panel.sync_live()
@@ -1607,6 +1662,7 @@ class App:
         db = self.db = load_db(name)
         self.active = []
         if self.tracker:
+            self.tracker.set_active([])
             self.tracker.set_map(name, db)
         if self.quests:
             self.quests.set_db(db)
